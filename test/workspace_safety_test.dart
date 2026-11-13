@@ -1,4 +1,8 @@
+import 'dart:typed_data';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:xournalpp/src/compat/audio_platform_stub.dart'
+    if (dart.library.io) 'package:xournalpp/src/compat/audio_platform_io.dart';
 import 'package:xournalpp/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -174,4 +178,69 @@ void main() {
       controller.dispose();
     });
   }
+
+  testWidgets(
+    'inactive lifecycle state preserves active audio recording while paused suspends it',
+    (tester) async {
+      debugAudioPlatformAvailableOverride = true;
+      addTearDown(() => debugAudioPlatformAvailableOverride = null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('online.xournal.mobile/audio'),
+        (call) async {
+          if (call.method == 'start') return null;
+          if (call.method == 'stop') {
+            return {
+              'bytes': Uint8List.fromList([1, 2, 3]),
+              'duration': 1000,
+              'cleanup': false,
+            };
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('online.xournal.mobile/audio'),
+          null,
+        );
+      });
+      final theme = ThemeController(initialLanguage: 'it');
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ThemeController>.value(
+          value: theme,
+          child: MaterialApp(
+            locale: const Locale('it'),
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            home: WorkspacePage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final ws =
+          tester.element(find.byType(CanvasPage)).read<WorkspaceController>();
+      final ctrl = ws.active;
+      await ctrl.audio.start();
+      expect(ctrl.audio.recording, isTrue);
+
+      // Abbassare la tendina delle notifiche (inactive) non interrompe la registrazione
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(ctrl.audio.recording, isTrue);
+
+      // Mettere l'app in pausa/background invece sospende la registrazione
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pumpAndSettle();
+      expect(ctrl.audio.recording, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

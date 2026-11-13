@@ -222,10 +222,12 @@ class _WorkspacePageState extends State<WorkspacePage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused) {
       _sessionTimer?.cancel();
       unawaited(_persistSession(checkpoint: true));
+    } else if (state == AppLifecycleState.inactive) {
+      _sessionTimer?.cancel();
+      unawaited(_persistSession(checkpoint: false));
     }
   }
 
