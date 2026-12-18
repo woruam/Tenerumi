@@ -217,7 +217,7 @@ class _NoteAudioPanelState extends State<NoteAudioPanel> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Ascolta dal tratto'),
                   subtitle: const Text(
-                    'Chiudi il pannello e tocca un tratto con la penna per ascoltare da quel punto. Selezionare uno strumento torna alla scrittura.',
+                    'Chiudi il pannello e tocca un tratto con la penna per saltare al suo istante nella registrazione unica. Selezionare uno strumento torna alla scrittura.',
                   ),
                   value: audio.listenMode,
                   onChanged:
@@ -229,7 +229,7 @@ class _NoteAudioPanelState extends State<NoteAudioPanel> {
                       : audio.setListenMode,
                 ),
                 const Text(
-                  'Il microfono si ferma salvando o lasciando l’app. Massimo 120 minuti e 48 MB per registrazione, 128 MB per appunto.',
+                  'Una sola registrazione continua per sessione: si interrompe salvando, lasciando l’app o al limite di 120 minuti e 48 MB (128 MB per appunto).',
                   style: TextStyle(fontSize: 12),
                 ),
               ],

@@ -22,8 +22,6 @@ class AndroidNoteAudioBackend implements NoteAudioBackend {
       channel.setMethodCallHandler((call) async {
         if (call.method == 'interrupted')
           await NoteAudioController.owner?.stop();
-        if (call.method == 'segmentReady')
-          await NoteAudioController.owner?.rotateSegment();
       });
     }
   }
@@ -99,7 +97,7 @@ class NoteAudioController extends ChangeNotifier {
     // queue or runs on the pen/sample path. ACK waits for this job separately.
     final future = Future<void>.delayed(Duration.zero, () async {
       try {
-        final result = await backend.invoke('cleanSegment', {
+        final result = await backend.invoke('cleanRecording', {
           'noteId': document.localId,
           'id': id,
         });
@@ -107,7 +105,7 @@ class NoteAudioController extends ChangeNotifier {
         if (result is! Map ||
             result['bytes'] is! Uint8List ||
             result['applied'] != true) {
-          cleanupNotice = 'Pulizia non disponibile per un segmento: audio originale conservato.';
+          cleanupNotice = 'Pulizia non disponibile: audio originale conservato.';
           return;
         }
         final bytes = result['bytes'] as Uint8List;
@@ -118,7 +116,7 @@ class NoteAudioController extends ChangeNotifier {
         document.recordings[id] = NoteRecording(id, original.durationMs, bytes);
         onDocumentChanged();
       } catch (_) {
-        if (!_disposed) cleanupNotice = 'Pulizia non disponibile per un segmento: audio originale conservato.';
+        if (!_disposed) cleanupNotice = 'Pulizia non disponibile: audio originale conservato.';
       }
     });
     _cleanupJobs[id] = future;
@@ -241,12 +239,6 @@ class NoteAudioController extends ChangeNotifier {
     _startTimer();
   }
 
-  Future<void> rotateSegment() => _run(() async {
-    if (!recording || owner != this) return;
-    await _stopRecording();
-    if (!_disposed && totalBytes + maxRecordingBytes <= maxAudioBytes)
-      await _startRecording();
-  });
   Future<void> acknowledge(Iterable<String> ids) async {
     if (!supported || ids.isEmpty) return;
     try {
@@ -283,7 +275,7 @@ class NoteAudioController extends ChangeNotifier {
           bytes == null &&
           !document.recordings.containsKey(id)) {
         try {
-          final segment = await backend.invoke('readSegment', {
+          final segment = await backend.invoke('readRecording', {
             'noteId': document.localId,
             'id': id,
           });
@@ -293,7 +285,7 @@ class NoteAudioController extends ChangeNotifier {
             needsCleanup = segment['cleanup'] == true;
           }
         } catch (_) {
-          error = 'Segmento audio non disponibile: staging conservato';
+          error = 'Registrazione audio non disponibile: staging conservato';
           continue;
         }
       }
@@ -314,8 +306,8 @@ class NoteAudioController extends ChangeNotifier {
     }
     if (changed) {
       error = partial
-          ? 'Segmenti audio recuperati; salvare l’appunto. Registrazione non finalizzata conservata per il recupero.'
-          : 'Segmenti audio recuperati; salvare l’appunto';
+          ? 'Registrazioni audio recuperate; salvare l’appunto. Registrazione non finalizzata conservata per il recupero.'
+          : 'Registrazioni audio recuperate; salvare l’appunto';
       onDocumentChanged();
     }
   });

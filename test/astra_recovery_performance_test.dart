@@ -230,7 +230,7 @@ void main() {
     cache.dispose();
   });
   test(
-    'A09 segments survive rotation and acknowledgement happens explicitly',
+    'A09 recordings are captured continuously and acknowledged explicitly',
     () async {
       final backend = AudioStaging(), f = XppFile.empty();
       var changes = 0;
@@ -243,7 +243,8 @@ void main() {
       );
       await audio.start();
       final first = audio.recordingId;
-      await audio.rotateSegment();
+      await audio.stop();
+      await audio.start();
       expect(audio.recordingId, isNot(first));
       await audio.stop();
       expect(f.recordings, hasLength(2));

@@ -1,1 +1,2 @@
-const nativeAudioAvailable = false;
+bool? debugAudioPlatformAvailableOverride;
+bool get nativeAudioAvailable => debugAudioPlatformAvailableOverride ?? false;

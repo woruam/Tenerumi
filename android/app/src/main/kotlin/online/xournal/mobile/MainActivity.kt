@@ -36,9 +36,13 @@ class MainActivity: FlutterActivity() {
 
     override fun onPause() {
         methodChannel?.invokeMethod("stylusButtonsReset", null)
-        noteAudio?.interrupt(leaving = true)
         displayManager.unregisterDisplayListener(displayListener)
         super.onPause()
+    }
+
+    override fun onStop() {
+        noteAudio?.interrupt(leaving = true)
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
