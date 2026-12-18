@@ -1,2 +1,6 @@
 import 'dart:io';
-bool get nativeAudioAvailable => Platform.isAndroid;
+
+bool? debugAudioPlatformAvailableOverride;
+
+bool get nativeAudioAvailable =>
+    debugAudioPlatformAvailableOverride ?? Platform.isAndroid;

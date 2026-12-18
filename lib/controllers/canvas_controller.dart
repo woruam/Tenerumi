@@ -45,6 +45,7 @@ import 'package:xournalpp/src/document_limits.dart';
 import 'package:xournalpp/src/document_export.dart';
 import 'package:xournalpp/src/selection_clipboard.dart';
 import 'package:xournalpp/src/XppPage.dart';
+import 'package:xournalpp/src/XppPageSize.dart';
 import 'package:xournalpp/src/paper_template.dart';
 import 'package:xournalpp/src/globals.dart';
 import 'package:xournalpp/src/editing_tool.dart';
@@ -56,8 +57,9 @@ class PageSnapshot {
   final int pageIndex;
   final List<XppLayer> layers;
   final int activeIndex;
+  final XppPageSize? pageSize;
   List<XppContent?> get content => layers[activeIndex].content ?? [];
-  PageSnapshot(this.pageIndex, this.layers, this.activeIndex);
+  PageSnapshot(this.pageIndex, this.layers, this.activeIndex, {this.pageSize});
 }
 
 enum EraserMode { pixel, stroke }
@@ -2006,6 +2008,9 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
         pageIndex,
         snapshotLayers(pageIndex),
         activeLayerIndex(pageIndex),
+        pageSize: pageIndex < file!.pages!.length
+            ? file!.pages![pageIndex].pageSize
+            : null,
       ),
     );
     if (undoStack.length > 50) undoStack.removeAt(0);
@@ -2018,15 +2023,26 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     _eraserBounds.clear();
     _eraserIndex = null;
     final last = undoStack.removeLast();
+    final page = file?.pages != null && last.pageIndex < file!.pages!.length
+        ? file!.pages![last.pageIndex]
+        : null;
+    final currentSize = page?.pageSize;
     redoStack.add(
       PageSnapshot(
         last.pageIndex,
         snapshotLayers(last.pageIndex),
         activeLayerIndex(last.pageIndex),
+        pageSize: currentSize,
       ),
     );
     file!.pages![last.pageIndex].layers = last.layers;
     _activeLayers[last.pageIndex] = last.activeIndex;
+    if (page != null && last.pageSize != null) {
+      page.pageSize = last.pageSize;
+      if (page.background != null) {
+        page.background!.size = last.pageSize;
+      }
+    }
     pageStackKeys[last.pageIndex]?.currentState?.setPageData(
       file!.pages![last.pageIndex],
     );
@@ -2039,15 +2055,26 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     _eraserBounds.clear();
     _eraserIndex = null;
     final future = redoStack.removeLast();
+    final page = file?.pages != null && future.pageIndex < file!.pages!.length
+        ? file!.pages![future.pageIndex]
+        : null;
+    final currentSize = page?.pageSize;
     undoStack.add(
       PageSnapshot(
         future.pageIndex,
         snapshotLayers(future.pageIndex),
         activeLayerIndex(future.pageIndex),
+        pageSize: currentSize,
       ),
     );
     file!.pages![future.pageIndex].layers = future.layers;
     _activeLayers[future.pageIndex] = future.activeIndex;
+    if (page != null && future.pageSize != null) {
+      page.pageSize = future.pageSize;
+      if (page.background != null) {
+        page.background!.size = future.pageSize;
+      }
+    }
     pageStackKeys[future.pageIndex]?.currentState?.setPageData(
       file!.pages![future.pageIndex],
     );
@@ -2131,7 +2158,12 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
       for (var i = 0; i < stack.length; i++) {
         final s = stack[i];
         if (s.pageIndex > index)
-          stack[i] = PageSnapshot(s.pageIndex - 1, s.layers, s.activeIndex);
+          stack[i] = PageSnapshot(
+            s.pageIndex - 1,
+            s.layers,
+            s.activeIndex,
+            pageSize: s.pageSize,
+          );
       }
     }
     if (identical(removed, _lastAutomaticBlank)) _lastAutomaticBlank = null;
@@ -2197,6 +2229,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
             old.pageIndex + 1,
             old.layers,
             old.activeIndex,
+            pageSize: old.pageSize,
           );
       }
     }
@@ -2275,6 +2308,52 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
   void setEraserProps(EraserMode? m, double? w) {
     if (m != null) eraserMode = m;
     if (w != null) eraserWidth = w;
+    notifyListeners();
+  }
+
+  /// Espande la pagina specificata aggiungendo larghezza a destra ([deltaWidth])
+  /// e/o altezza in basso ([deltaHeight]).
+  void expandPage(
+    int pageIndex, {
+    double deltaWidth = 0.0,
+    double deltaHeight = 300.0,
+  }) {
+    if (file?.pages == null ||
+        pageIndex < 0 ||
+        pageIndex >= file!.pages!.length) {
+      return;
+    }
+    final page = file!.pages![pageIndex];
+    final currentSize = page.pageSize ?? XppPageSize.a4;
+    final newWidth = (currentSize.width + deltaWidth).clamp(100.0, 10000.0);
+    final newHeight = (currentSize.height + deltaHeight).clamp(100.0, 10000.0);
+    resizePage(pageIndex, width: newWidth, height: newHeight);
+  }
+
+  /// Imposta dimensioni personalizzate (larghezza e altezza in pt) per la pagina.
+  void resizePage(
+    int pageIndex, {
+    required double width,
+    required double height,
+  }) {
+    if (file?.pages == null ||
+        pageIndex < 0 ||
+        pageIndex >= file!.pages!.length) {
+      return;
+    }
+    saveSnapshot(pageIndex);
+    final page = file!.pages![pageIndex];
+    final newSize = XppPageSize(
+      width: width.clamp(100.0, 10000.0),
+      height: height.clamp(100.0, 10000.0),
+    );
+    page.pageSize = newSize;
+    if (page.background != null) {
+      page.background!.size = newSize;
+    }
+    pageStackKeys[pageIndex]?.currentState?.setPageData(page);
+    hasUnsavedChanges = true;
+    unawaited(flushAutosave());
     notifyListeners();
   }
 }

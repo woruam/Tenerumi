@@ -935,6 +935,7 @@ class XppFile {
     for (final card in flashcards.values) {
       yield card.toXml().toXmlString();
     }
+    final strokeBuffer = StringBuffer();
     for (final page in pages!) {
       final pageTag = page.toXmlElement(includeChildren: false).toXmlString();
       if ((page.background == null || page.background == XppBackground.none) &&
@@ -957,7 +958,13 @@ class XppFile {
         }
         yield '${layerTag.substring(0, layerTag.length - 2)}>';
         for (final content in contents) {
-          yield content.toXmlElement().toXmlString();
+          if (content is XppStroke) {
+            strokeBuffer.clear();
+            content.writeXml(strokeBuffer);
+            yield strokeBuffer.toString();
+          } else {
+            yield content.toXmlElement().toXmlString();
+          }
         }
         yield '</layer>';
       }

@@ -16,11 +16,9 @@ import java.io.File
 import java.io.FileOutputStream
 import org.json.JSONObject
 import org.json.JSONArray
-import android.os.Handler
-import android.os.Looper
 import java.util.concurrent.Executors
 
-/** Disk-backed AAC capture; bounded cleanup runs separately from the next segment. */
+/** Disk-backed AAC capture as one continuous recording; bounded cleanup runs separately from capture. */
 class NoteAudio(private val activity: MainActivity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "online.xournal.mobile/audio")
     private val worker = Executors.newSingleThreadExecutor { task ->
@@ -54,7 +52,6 @@ class NoteAudio(private val activity: MainActivity, messenger: BinaryMessenger) 
         } else audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
     private val staging = File(activity.filesDir, "osi-audio-staging").apply { mkdirs() }
-    private val segmentHandler = Handler(Looper.getMainLooper())
     private var noteId = ""
     private var recordingId = ""
     private var reduceNoise = true
@@ -82,9 +79,6 @@ class NoteAudio(private val activity: MainActivity, messenger: BinaryMessenger) 
         val temporary = File(target.path + ".tmp")
         FileOutputStream(temporary).use { it.write(data.toString().toByteArray(Charsets.UTF_8)); it.fd.sync() }
         check(temporary.renameTo(target)) { "Audio journal unavailable" }
-    }
-    private val rotate = Runnable {
-        if (recorder != null) { finishRecording(); channel.invokeMethod("segmentReady", null) }
     }
     private var recordingFile: File? = null
     private var playbackFile: File? = null
@@ -140,7 +134,7 @@ class NoteAudio(private val activity: MainActivity, messenger: BinaryMessenger) 
                         } ?: emptyList()
                         result.success(notes)
                     }
-                    "cleanSegment" -> {
+                    "cleanRecording" -> {
                         val dir = noteDirectory(requireNotNull(call.argument<String>("noteId")))
                         val id = requireNotNull(call.argument<String>("id")); require(safeId(id))
                         cleanupWorker.execute {
@@ -180,7 +174,7 @@ class NoteAudio(private val activity: MainActivity, messenger: BinaryMessenger) 
                             } catch (e: Exception) { activity.runOnUiThread { result.error("audio", "Recupero audio non disponibile", null) } }
                         }
                     }
-                    "readSegment" -> {
+                    "readRecording" -> {
                         val dir=noteDirectory(requireNotNull(call.argument<String>("noteId")))
                         val id=requireNotNull(call.argument<String>("id"));require(safeId(id))
                         worker.execute {
@@ -294,7 +288,6 @@ class NoteAudio(private val activity: MainActivity, messenger: BinaryMessenger) 
             }
             media.setOnErrorListener { _, _, _ -> interrupt() }
             media.prepare(); media.start()
-            segmentHandler.postDelayed(rotate, 30000)
             started = SystemClock.elapsedRealtime(); duration = 0
             startedUptime = SystemClock.uptimeMillis()
             result.success(null)
@@ -321,7 +314,6 @@ class NoteAudio(private val activity: MainActivity, messenger: BinaryMessenger) 
     private fun finishRecording() {
         val media = recorder ?: return
         recorder = null
-        segmentHandler.removeCallbacks(rotate)
         duration = (SystemClock.elapsedRealtime() - started).toInt()
         try {
             media.stop()
