@@ -4,8 +4,33 @@ import 'dart:typed_data';
 
 import '../document_limits.dart';
 
+const _xmlBatchChars = 64 * 1024;
+
 Uint8List compressXml(Iterable<String> parts) =>
-    compressBytes(parts.map(utf8.encode));
+    compressBytes(_batchXmlUtf8(parts));
+
+Iterable<List<int>> _batchXmlUtf8(Iterable<String> parts) sync* {
+  final buffer = StringBuffer();
+  for (final part in parts) {
+    if (part.isEmpty) continue;
+    if (part.length >= _xmlBatchChars) {
+      if (buffer.isNotEmpty) {
+        yield utf8.encode(buffer.toString());
+        buffer.clear();
+      }
+      yield utf8.encode(part);
+      continue;
+    }
+    if (buffer.isNotEmpty && buffer.length + part.length > _xmlBatchChars) {
+      yield utf8.encode(buffer.toString());
+      buffer.clear();
+    }
+    buffer.write(part);
+  }
+  if (buffer.isNotEmpty) {
+    yield utf8.encode(buffer.toString());
+  }
+}
 
 Uint8List compressBytes(Iterable<List<int>> parts) {
   final output = BytesBuilder(copy: false);

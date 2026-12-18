@@ -924,4 +924,216 @@ void main() {
       }
     },
   );
+  test('PDF thumbnails reuse cache hits, share one handle per burst, and respect pdfRasterizer', () async {
+    final previous = PdfxPlatform.instance;
+    final png = await solidPng(Colors.white);
+    final backend = _PdfBackend(png);
+    PdfxPlatform.instance = backend;
+    final bytes = Uint8List.fromList([1]);
+    final file = XppFile.empty()..autoGeneratePages = false;
+    file.pdfAttachments['source.pdf'] = bytes;
+    file.pages = List.generate(
+      3,
+      (i) => XppPage.empty()
+        ..pageSize = XppPageSize(width: 100, height: 100)
+        ..background = XppBackgroundPdf(
+          filename: 'source.pdf',
+          page: i,
+          onUnavailable: unavailable,
+        ),
+    );
+    final ctrl = CanvasController(autosaveEnabled: false)..init(file);
+    var rasterizerCalls = 0;
+    final injectedCtrl = CanvasController(
+      autosaveEnabled: false,
+      pdfRasterizer: (_) async {
+        rasterizerCalls++;
+        return png;
+      },
+    )..init(file);
+    try {
+      // Cache hit avoids opening any PDF document.
+      ctrl.pdfBackgrounds[0] = png;
+      final cachedThumb = await ctrl.buildPageThumbnail(0);
+      expect(cachedThumb, isNotEmpty);
+      expect(backend.documents, isEmpty);
+
+      // Cache hit also skips injected pdfRasterizer; miss still calls it.
+      injectedCtrl.pdfBackgrounds[0] = png;
+      await injectedCtrl.buildPageThumbnail(0);
+      expect(rasterizerCalls, 0);
+      await injectedCtrl.buildPageThumbnail(1);
+      expect(rasterizerCalls, 1);
+
+      // Empty cache bytes are ignored rather than treated as valid.
+      ctrl.pdfBackgrounds[0] = Uint8List(0);
+      final burst = await Future.wait([
+        ctrl.buildPageThumbnail(0),
+        ctrl.buildPageThumbnail(1),
+        ctrl.buildPageThumbnail(2),
+      ]);
+      expect(burst, everyElement(isNotEmpty));
+      expect(backend.documents, hasLength(1));
+      expect(backend.documents.single.pageOpens, 3);
+      expect(backend.documents.single.pageCloses, 3);
+      expect(backend.documents.single.documentCloses, 1);
+      for (final area in backend.documents.single.renderedAreas) {
+        expect(area, closeTo(50000, 1));
+      }
+
+      // Mixed burst skips cached page 1 while sharing one handle for 0 and 2.
+      ctrl.pdfBackgrounds[1] = png;
+      await Future.wait([
+        ctrl.buildPageThumbnail(0),
+        ctrl.buildPageThumbnail(1),
+        ctrl.buildPageThumbnail(2),
+      ]);
+      expect(backend.documents, hasLength(2));
+      expect(backend.documents.last.pageOpens, 2);
+      expect(backend.documents.last.pageCloses, 2);
+      expect(backend.documents.last.documentCloses, 1);
+    } finally {
+      injectedCtrl.dispose();
+      ctrl.dispose();
+      PdfxPlatform.instance = previous;
+    }
+  });
+  test('PDF thumbnails reopen on bytes identity change, close on errors, and reject stale results', () async {
+    final previous = PdfxPlatform.instance;
+    final backend = _PdfBackend(await solidPng(Colors.white));
+    PdfxPlatform.instance = backend;
+    final bytesA = Uint8List.fromList([1]);
+    final bytesB = Uint8List.fromList([1]);
+    final file = XppFile.empty()..autoGeneratePages = false;
+    file.pdfAttachments['a.pdf'] = bytesA;
+    file.pdfAttachments['b.pdf'] = bytesB;
+    file.pages = [
+      XppPage.empty()
+        ..pageSize = XppPageSize(width: 100, height: 100)
+        ..background = XppBackgroundPdf(
+          filename: 'a.pdf',
+          page: 0,
+          onUnavailable: unavailable,
+        ),
+      XppPage.empty()
+        ..pageSize = XppPageSize(width: 100, height: 100)
+        ..background = XppBackgroundPdf(
+          filename: 'b.pdf',
+          page: 1,
+          onUnavailable: unavailable,
+        ),
+      XppPage.empty()
+        ..pageSize = XppPageSize(width: 100, height: 100)
+        ..background = XppBackgroundPdf(
+          filename: 'b.pdf',
+          page: 2,
+          onUnavailable: unavailable,
+        ),
+    ];
+    final ctrl = CanvasController(autosaveEnabled: false)..init(file);
+    try {
+      await Future.wait([
+        ctrl.buildPageThumbnail(0),
+        ctrl.buildPageThumbnail(1),
+        ctrl.buildPageThumbnail(2),
+      ]);
+      expect(backend.documents, hasLength(2));
+      expect(backend.documents[0].pageOpens, 1);
+      expect(backend.documents[0].documentCloses, 1);
+      expect(backend.documents[1].pageOpens, 2);
+      expect(backend.documents[1].documentCloses, 1);
+
+      // Error in the middle closes the active handle immediately; later valid
+      // work reopens cleanly and closes when the queue empties.
+      file.pages![1].background = XppBackgroundPdf(
+        filename: 'a.pdf',
+        page: 3,
+        onUnavailable: unavailable,
+      );
+      file.pages![2].background = XppBackgroundPdf(
+        filename: 'a.pdf',
+        page: 1,
+        onUnavailable: unavailable,
+      );
+      final first = expectLater(ctrl.buildPageThumbnail(0), completes);
+      final failing = expectLater(
+        ctrl.buildPageThumbnail(1),
+        throwsFormatException,
+      );
+      final last = expectLater(ctrl.buildPageThumbnail(2), completes);
+      await Future.wait([first, failing, last]);
+      expect(backend.documents, hasLength(4));
+      expect(backend.documents[2].pageOpens, 1);
+      expect(backend.documents[2].documentCloses, 1);
+      expect(backend.documents[3].pageOpens, 1);
+      expect(backend.documents[3].documentCloses, 1);
+
+      // Suspension invalidates pending open and closes it without page opens.
+      backend.pending = Completer<pdfx.PdfDocument>();
+      final suspended = expectLater(
+        ctrl.buildPageThumbnail(0),
+        throwsStateError,
+      );
+      while (backend.documents.length < 5) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      final suspendedDoc = backend.documents.last;
+      ctrl.suspendPdfRendering();
+      backend.pending!.complete(suspendedDoc);
+      await suspended;
+      expect(suspendedDoc.pageOpens, 0);
+      expect(suspendedDoc.documentCloses, 1);
+
+      // Replacing controller.file invalidates pending open and closes it.
+      backend.pending = Completer<pdfx.PdfDocument>();
+      final replaced = expectLater(
+        ctrl.buildPageThumbnail(0),
+        throwsStateError,
+      );
+      while (backend.documents.length < 6) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      final replacedDoc = backend.documents.last;
+      ctrl.file = XppFile.empty();
+      backend.pending!.complete(replacedDoc);
+      await replaced;
+      expect(replacedDoc.pageOpens, 0);
+      expect(replacedDoc.documentCloses, 1);
+    } finally {
+      ctrl.dispose();
+      PdfxPlatform.instance = previous;
+    }
+  });
+  test(
+    'PDF thumbnail closes pending handle on dispose without opening pages',
+    () async {
+      final previous = PdfxPlatform.instance;
+      final backend = _PdfBackend(await solidPng(Colors.white));
+      PdfxPlatform.instance = backend;
+      final file = XppFile.empty()..autoGeneratePages = false;
+      file.pdfAttachments['source.pdf'] = Uint8List.fromList([1]);
+      file.pages = [
+        XppPage.empty()
+          ..pageSize = XppPageSize(width: 100, height: 100)
+          ..background = XppBackgroundPdf(
+            filename: 'source.pdf',
+            page: 0,
+            onUnavailable: unavailable,
+          ),
+      ];
+      final ctrl = CanvasController(autosaveEnabled: false)..init(file);
+      backend.pending = Completer<pdfx.PdfDocument>();
+      final pending = expectLater(ctrl.buildPageThumbnail(0), throwsStateError);
+      while (backend.documents.isEmpty) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      final doc = backend.documents.single;
+      ctrl.dispose();
+      backend.pending!.complete(doc);
+      await pending;
+      expect(doc.pageOpens, 0);
+      expect(doc.documentCloses, 1);
+      PdfxPlatform.instance = previous;
+    },
+  );
 }

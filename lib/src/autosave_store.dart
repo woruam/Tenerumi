@@ -78,11 +78,18 @@ class AutosaveStore {
     return records.where((e) => seen.add(e['key'] as String)).toList();
   }
 
-  static Future<void> save(XppFile file, Uint8List bytes) => _serial(
-    () => CriticalData.blobTransaction(() async {
-      final blob = await CriticalData.putBlob(bytes);
-      await _commit(file, blob, 'xopp');
-    }).then((_) => CriticalData.collectGarbage()),
+  static Future<void> save(XppFile file, Uint8List bytes) =>
+      saveWithHash(file, bytes).then<void>((_) {});
+  static Future<String> saveWithHash(XppFile file, Uint8List bytes) => _serial(
+    () =>
+        CriticalData.blobTransaction(() async {
+          final blob = await CriticalData.putBlob(bytes);
+          await _commit(file, blob, 'xopp');
+          return blob;
+        }).then((blob) async {
+          await CriticalData.collectGarbage();
+          return blob;
+        }),
   );
   static Future<void> saveIncremental(XppFile file) => _serial(
     () => CriticalData.blobTransaction(() async {

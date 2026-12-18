@@ -9,6 +9,8 @@ import 'package:xournalpp/src/decoded_image_cache.dart';
 import 'audio_timeline_overlay.dart';
 
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -329,6 +331,70 @@ class _InfiniteCanvasState extends State<InfiniteCanvas> {
 }
 
 class _InfinitePainter extends CustomPainter {
+  static const int _dotRowPoints = 4096;
+  static const double _dotSpacing = 24.0;
+  // Shared row of (x, 0) coordinates reused across frames and row draws.
+  static final Float32List _dotRow = _buildDotRow();
+
+  static Float32List _buildDotRow() {
+    final data = Float32List(_dotRowPoints * 2);
+    for (var i = 0; i < _dotRowPoints; i++) {
+      data[i * 2] = i * _dotSpacing;
+    }
+    return data;
+  }
+
+  static int _countDots(double start, double limit) {
+    var count = ((limit - start) / _dotSpacing).ceil();
+    while (count > 0 && start + (count - 1) * _dotSpacing >= limit) {
+      count--;
+    }
+    while (start + count * _dotSpacing < limit) {
+      count++;
+    }
+    return count;
+  }
+
+  static void _paintDotGrid(
+    Canvas canvas,
+    Size size,
+    double startX,
+    double startY,
+    Paint paint,
+  ) {
+    if (!size.width.isFinite ||
+        !size.height.isFinite ||
+        size.width <= 0 ||
+        size.height <= 0 ||
+        !startX.isFinite ||
+        !startY.isFinite ||
+        startX >= size.width ||
+        startY >= size.height) {
+      return;
+    }
+    final cols = _countDots(startX, size.width);
+    final rows = _countDots(startY, size.height);
+    if (cols <= 0 || rows <= 0) return;
+
+    paint
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 1.6;
+    for (var first = 0; first < cols; first += _dotRowPoints) {
+      final chunk = Float32List.sublistView(
+        _dotRow,
+        0,
+        2 * math.min(cols - first, _dotRowPoints),
+      );
+      canvas.save();
+      canvas.translate(startX + first * _dotSpacing, startY);
+      for (var row = 0; row < rows; row++) {
+        canvas.drawRawPoints(ui.PointMode.points, chunk, paint);
+        canvas.translate(0, _dotSpacing);
+      }
+      canvas.restore();
+    }
+  }
+
   final CanvasController controller;
   final Offset origin;
   final CanvasGeometryCache geometry;
@@ -349,7 +415,7 @@ class _InfinitePainter extends CustomPainter {
       ..strokeWidth = 0.5;
     final spacing = background is XppBackgroundSolidGraph
         ? graphPaperSpacing
-        : 24.0;
+        : _dotSpacing;
     final startX = (-origin.dx) % spacing;
     final startY = (-origin.dy) % spacing;
     final dotted =
@@ -367,11 +433,7 @@ class _InfinitePainter extends CustomPainter {
       paintPaperBackground(canvas, page.pageSize!.toSize(), background);
       canvas.restore();
     } else if (dotted) {
-      for (var x = startX; x < size.width; x += spacing) {
-        for (var y = startY; y < size.height; y += spacing) {
-          canvas.drawCircle(Offset(x, y), 0.8, grid);
-        }
-      }
+      _paintDotGrid(canvas, size, startX, startY, grid);
     } else if (ruled || background is XppBackgroundSolidGraph) {
       for (var y = startY; y < size.height; y += spacing) {
         canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);

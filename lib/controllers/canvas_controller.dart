@@ -39,6 +39,7 @@ import 'package:xournalpp/src/XppBackground.dart';
 import 'package:xournalpp/src/XppFile.dart';
 import 'package:xournalpp/src/PdfImage.dart';
 import 'package:xournalpp/src/XppLayer.dart';
+import 'package:xournalpp/src/eraser_spatial_index.dart';
 import 'package:xournalpp/src/content_snapshot.dart';
 import 'package:xournalpp/src/document_limits.dart';
 import 'package:xournalpp/src/document_export.dart';
@@ -75,6 +76,14 @@ class PdfInsertChoice {
     this.newTab = false,
   });
 }
+
+typedef _EraserBoundsKey = ({
+  List<XppStrokePoint> points,
+  XppStrokeTool tool,
+  bool widthIsDiameter,
+  bool isShape,
+  bool smooth,
+});
 
 class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
   final Future<Uint8List?> Function(int)? pdfRasterizer;
@@ -401,7 +410,10 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
         }
         final bytes = await snapshot.serializeSnapshotAsync();
         if (_discardRecovery) return;
-        await AutosaveStore.save(snapshot, bytes);
+        final checkpointHash = await AutosaveStore.saveWithHash(
+          snapshot,
+          bytes,
+        );
         _checkpointRevision = revision;
         _checkpointPreview = snapshot.previewImage;
         await audio.acknowledge(snapshot.recordings.keys);
@@ -420,13 +432,15 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
             throw StateError('Conflitto con l’originale: salvare una copia');
           }
           final output = FilePickerCross(bytes);
-          final hash = await output.contentHashAsync();
           await output.saveToPath(path: document.sourcePath!);
-          if (!await output.verifyAt(document.sourcePath!, expectedHash: hash))
+          if (!await output.verifyAt(
+            document.sourcePath!,
+            expectedHash: checkpointHash,
+          ))
             throw StateError(
               'Scrittura non verificata: recupero locale conservato',
             );
-          document.originHash = hash;
+          document.originHash = checkpointHash;
           await RecentDocuments.save(snapshot, document.sourcePath!);
           if (identical(file, document) && _revision == revision) {
             _hasUnsavedChanges = false;
@@ -533,18 +547,77 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
   StylusProfile stylusProfile = StylusProfile.automatic;
 
   bool eraserSnapshotTaken = false;
+  bool _eraserGestureActive = false;
   // Points are unchanged while erasing, and replacement strokes share them.
-  // Cache only page geometry for this gesture, never native paths or history.
-  final Map<List<XppStrokePoint>, Rect?> _eraserBounds = Map.identity();
+  // Bounds depend on tool/widthIsDiameter/isShape/smooth as well as points.
+  final Map<_EraserBoundsKey, Rect?> _eraserBounds = {};
+  EraserSpatialIndex? _eraserIndex;
+
+  @visibleForTesting
+  EraserSpatialIndex? get debugEraserIndex => _eraserIndex;
+
+  Rect? _strokeBoundsForEraser(XppStroke stroke, List<XppStrokePoint> points) {
+    final key = (
+      points: points,
+      tool: stroke.tool,
+      widthIsDiameter: stroke.widthIsDiameter,
+      isShape: stroke.isShape,
+      smooth: stroke.smooth,
+    );
+    return _eraserBounds.putIfAbsent(key, stroke.bounds);
+  }
+
+  static bool _preservesEraserBounds(
+    XppContent? previous,
+    XppContent replacement,
+  ) =>
+      previous is XppStroke &&
+      replacement is XppStroke &&
+      identical(previous.points, replacement.points) &&
+      previous.tool == replacement.tool &&
+      previous.widthIsDiameter == replacement.widthIsDiameter &&
+      previous.isShape == replacement.isShape &&
+      previous.smooth == replacement.smooth;
+
+  EraserSpatialIndex? _ensureEraserIndex(
+    int pageIndex,
+    List<XppContent?> contents,
+  ) {
+    if (!_eraserGestureActive ||
+        contents.length < EraserSpatialIndex.minIndexedItems) {
+      _eraserIndex = null;
+      return null;
+    }
+    final current = _eraserIndex;
+    if (current != null &&
+        current.matches(
+          pageIndex: pageIndex,
+          contents: contents,
+          revision: _revision,
+        )) {
+      return current;
+    }
+    final built = EraserSpatialIndex.build(
+      pageIndex: pageIndex,
+      contents: contents,
+      revision: _revision,
+    );
+    _eraserIndex = built;
+    return built;
+  }
 
   void beginEraserGesture() {
     eraserSnapshotTaken = false;
+    _eraserGestureActive = true;
     _eraserBounds.clear();
+    _eraserIndex = null;
   }
 
   void endEraserGesture() {
     eraserSnapshotTaken = false;
+    _eraserGestureActive = false;
     _eraserBounds.clear();
+    _eraserIndex = null;
   }
 
   List<PageSnapshot> undoStack = [];
@@ -639,7 +712,9 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     _autosaveTimer?.cancel();
     _autosaveDeadline?.cancel();
     _compactIdleTimer?.cancel();
+    _eraserGestureActive = false;
     _eraserBounds.clear();
+    _eraserIndex = null;
     WidgetsBinding.instance.removeObserver(this);
     if (file != null) {
       final closing = audio
@@ -1303,7 +1378,9 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
         prepared = await snapshot.serializeSnapshotAsync();
       }
       // Manual saves have the same crash protection even when autosave is off.
-      if (!securedCheckpoint) await AutosaveStore.save(snapshot, prepared);
+      final checkpointHash = securedCheckpoint
+          ? null
+          : await AutosaveStore.saveWithHash(snapshot, prepared);
       await audio.acknowledge(snapshot.recordings.keys);
       final data = FilePickerCross(
         prepared,
@@ -1328,7 +1405,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
         }
         absolutePath = await data.saveToPath(path: destination);
       }
-      final hash = await data.contentHashAsync();
+      final hash = checkpointHash ?? await data.contentHashAsync();
       final verified =
           !kIsWeb &&
           data.reopenableGrant &&
@@ -1392,13 +1469,90 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void>? _thumbnailQueue;
+  int _thumbnailPending = 0;
+  pdfx.PdfDocument? _thumbnailPdf;
+  Uint8List? _thumbnailPdfBytes;
+  XppFile? _thumbnailPdfFile;
+  int? _thumbnailPdfEpoch;
+
+  Future<void> _closeThumbnailPdf() async {
+    final document = _thumbnailPdf;
+    _thumbnailPdf = null;
+    _thumbnailPdfBytes = null;
+    _thumbnailPdfFile = null;
+    _thumbnailPdfEpoch = null;
+    if (document == null) return;
+    try {
+      await document.close();
+    } catch (_) {}
+  }
+
+  Future<pdfx.PdfDocument> _acquireThumbnailPdf(
+    XppFile document,
+    String name,
+    Uint8List bytes,
+    int epoch,
+  ) async {
+    final current = _thumbnailPdf;
+    if (current != null &&
+        identical(_thumbnailPdfFile, document) &&
+        identical(_thumbnailPdfBytes, bytes) &&
+        _thumbnailPdfEpoch == epoch) {
+      return current;
+    }
+    await _closeThumbnailPdf();
+    if (_disposed ||
+        !identical(file, document) ||
+        epoch != _pdfEpoch ||
+        !identical(document.pdfAttachments[name], bytes)) {
+      throw StateError('Anteprima non disponibile');
+    }
+    final opened = await openPdfData(bytes);
+    if (_disposed ||
+        !identical(file, document) ||
+        epoch != _pdfEpoch ||
+        !identical(document.pdfAttachments[name], bytes)) {
+      try {
+        await opened.close();
+      } catch (_) {}
+      throw StateError('Anteprima non disponibile');
+    }
+    _thumbnailPdf = opened;
+    _thumbnailPdfBytes = bytes;
+    _thumbnailPdfFile = document;
+    _thumbnailPdfEpoch = epoch;
+    return opened;
+  }
+
   Future<Uint8List> buildPageThumbnail(int index) {
-    final page = file!.pages![index];
-    final result = (_thumbnailQueue ?? Future.value()).then((_) {
-      if (_disposed || !file!.pages!.contains(page))
-        throw StateError('Anteprima non disponibile');
-      return _renderPageThumbnail(page, file!.pages!.indexOf(page));
-    });
+    final document = file!;
+    final page = document.pages![index];
+    final epoch = _pdfEpoch;
+    _thumbnailPending++;
+    final result = (_thumbnailQueue ?? Future.value())
+        .then((_) {
+          if (_disposed ||
+              !identical(file, document) ||
+              epoch != _pdfEpoch ||
+              !document.pages!.contains(page)) {
+            throw StateError('Anteprima non disponibile');
+          }
+          return _renderPageThumbnail(
+            document,
+            page,
+            document.pages!.indexOf(page),
+            epoch,
+          );
+        })
+        .whenComplete(() async {
+          _thumbnailPending--;
+          if (_thumbnailPending == 0 ||
+              _disposed ||
+              !identical(_thumbnailPdfFile, file) ||
+              _thumbnailPdfEpoch != _pdfEpoch) {
+            await _closeThumbnailPdf();
+          }
+        });
     final completed = result.then<void>(
       (_) {},
       onError: (Object _, StackTrace __) {},
@@ -1412,24 +1566,99 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     return result;
   }
 
-  Future<Uint8List> _renderPageThumbnail(XppPage source, int index) async {
+  Future<Uint8List> _renderPageThumbnail(
+    XppFile document,
+    XppPage source,
+    int index,
+    int epoch,
+  ) async {
+    final originalBackground = source.background;
+    final originalPdfFilename = originalBackground is XppBackgroundPdf
+        ? originalBackground.filename
+        : null;
+    final originalPdfPage = originalBackground is XppBackgroundPdf
+        ? originalBackground.page
+        : null;
+    final originalPdfBytes = originalPdfFilename == null
+        ? null
+        : document.pdfAttachments[originalPdfFilename];
+    bool isCurrent() {
+      if (_disposed ||
+          !identical(file, document) ||
+          epoch != _pdfEpoch ||
+          index < 0 ||
+          index >= (document.pages?.length ?? 0) ||
+          !identical(document.pages![index], source) ||
+          !identical(source.background, originalBackground)) {
+        return false;
+      }
+      if (originalBackground is XppBackgroundPdf) {
+        if (originalBackground.filename != originalPdfFilename ||
+            originalBackground.page != originalPdfPage) {
+          return false;
+        }
+        if (originalPdfFilename != null &&
+            !identical(
+              document.pdfAttachments[originalPdfFilename],
+              originalPdfBytes,
+            )) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (!isCurrent()) throw StateError('Anteprima non disponibile');
     final page = exportPageSnapshot(source);
     Uint8List? background;
-    if (page.background case final XppBackgroundPdf pdf) {
-      background =
-          await (pdfRasterizer?.call(index) ??
-              _rasterPdfBackground(pdf, pixelBudget: 50000));
-      if (background == null) throw StateError('Sfondo non disponibile');
-    } else if (page.background case final XppBackgroundImage image) {
-      if (image.filename != null)
-        background = await _readPdfBytes(image.filename!);
+    try {
+      if (page.background case final XppBackgroundPdf pdf) {
+        final cached = pdfBackgrounds[index];
+        if (cached != null && cached.isNotEmpty) {
+          background = cached;
+        } else if (pdfRasterizer != null) {
+          background = await pdfRasterizer!(index);
+        } else {
+          final name = pdf.filename;
+          if (name != null) {
+            final bytes = await _readPdfBytes(name);
+            if (!isCurrent() ||
+                !identical(document.pdfAttachments[name], bytes)) {
+              throw StateError('Anteprima non disponibile');
+            }
+            final pdfDoc = await _acquireThumbnailPdf(
+              document,
+              name,
+              bytes,
+              epoch,
+            );
+            if (!isCurrent() ||
+                !identical(document.pdfAttachments[name], bytes)) {
+              throw StateError('Anteprima non disponibile');
+            }
+            background = await _renderPdfPage(pdfDoc, pdf, pixelBudget: 50000);
+          }
+        }
+        if (!isCurrent()) throw StateError('Anteprima non disponibile');
+        if (background == null) throw StateError('Sfondo non disponibile');
+      } else if (page.background case final XppBackgroundImage image) {
+        if (image.filename != null) {
+          background = await _readPdfBytes(image.filename!);
+        }
+        if (!isCurrent()) throw StateError('Anteprima non disponibile');
+      }
+      final thumbnail = await rasterizeExportPage(
+        page,
+        backgroundBytes: background,
+        maxDimension: 180,
+        pixelBudget: 50000,
+      );
+      if (!isCurrent()) throw StateError('Anteprima non disponibile');
+      return thumbnail;
+    } catch (_) {
+      await _closeThumbnailPdf();
+      rethrow;
     }
-    return rasterizeExportPage(
-      page,
-      backgroundBytes: background,
-      maxDimension: 180,
-      pixelBudget: 50000,
-    );
   }
 
   Future<void> _preparePreview(XppFile snapshot) async {
@@ -1596,6 +1825,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     hasUnsavedChanges = true;
     activeLayer(pageIndex).content!
         .removeWhere((element) => deleted.contains(element));
+    _eraserIndex = null;
     pageStackKeys[pageIndex]?.currentState?.setPageData(
       file!.pages![pageIndex],
     );
@@ -1633,6 +1863,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     saveSnapshot(pageIndex);
     hasUnsavedChanges = true;
     activeLayer(pageIndex).content!.removeLast();
+    _eraserIndex = null;
     pageStackKeys[pageIndex]?.currentState?.setPageData(
       file!.pages![pageIndex],
     );
@@ -1655,45 +1886,103 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     if (!cut.isValid) return;
     final contents = activeLayer(pageIndex).content ?? [];
     final changes = <int, XppContentEraseData>{};
-    for (int i = contents.length - 1; i >= 0; i--) {
-      final content = contents[i];
-      if (content == null) continue;
-      if (content is! XppStroke) {
-        // Whole-object erasing keeps the previous behavior for text/images.
-        if (eraserMode == EraserMode.stroke &&
-            content.bounds()?.inflate(tipRadius).contains(coordinates) ==
-                true) {
-          changes[i] = XppContentEraseData(affected: true, delete: true);
-          break;
+    EraserSpatialIndex? activeIndex;
+    if (eraserMode == EraserMode.pixel) {
+      activeIndex = _ensureEraserIndex(pageIndex, contents);
+      final candidates = activeIndex?.queryCandidates(cut.bounds);
+      if (candidates != null) {
+        for (final i in candidates) {
+          final content = contents[i];
+          if (content is! XppStroke) continue;
+          final points = content.points;
+          if (points == null || points.isEmpty) continue;
+          final delta = content.eraseAlong(
+            coordinates: coordinates,
+            previousCoordinates: previousCoordinates,
+            radius: tipRadius,
+          );
+          if (delta.affected) changes[i] = delta;
         }
-        continue;
+      } else {
+        for (int i = contents.length - 1; i >= 0; i--) {
+          final content = contents[i];
+          if (content is! XppStroke) continue;
+          final points = content.points;
+          if (points == null || points.isEmpty) continue;
+          final bounds = activeIndex != null
+              ? activeIndex.boundsAt(i)
+              : _strokeBoundsForEraser(content, points);
+          if (bounds == null || !bounds.overlaps(cut.bounds)) continue;
+          final delta = content.eraseAlong(
+            coordinates: coordinates,
+            previousCoordinates: previousCoordinates,
+            radius: tipRadius,
+          );
+          if (delta.affected) changes[i] = delta;
+        }
       }
-      final points = content.points;
-      if (points == null || points.isEmpty) continue;
-      final bounds = _eraserBounds.putIfAbsent(points, content.bounds);
-      if (bounds == null || !bounds.overlaps(cut.bounds)) continue;
-      if (eraserMode == EraserMode.stroke) {
+    } else {
+      for (int i = contents.length - 1; i >= 0; i--) {
+        final content = contents[i];
+        if (content == null) continue;
+        if (content is! XppStroke) {
+          // Whole-object erasing keeps the previous behavior for text/images.
+          if (content.bounds()?.inflate(tipRadius).contains(coordinates) ==
+              true) {
+            changes[i] = XppContentEraseData(affected: true, delete: true);
+            break;
+          }
+          continue;
+        }
+        final points = content.points;
+        if (points == null || points.isEmpty) continue;
+        final bounds = _strokeBoundsForEraser(content, points);
+        if (bounds == null || !bounds.overlaps(cut.bounds)) continue;
         if (!content.intersectsErasure(cut)) continue;
         changes[i] = XppContentEraseData(affected: true, delete: true);
         break;
       }
-      final delta = content.eraseAlong(
-        coordinates: coordinates,
-        previousCoordinates: previousCoordinates,
-        radius: tipRadius,
-      );
-      if (delta.affected) changes[i] = delta;
     }
     if (changes.isEmpty) return;
+    final expectedRevision = _revision;
     if (!eraserSnapshotTaken) {
       saveSnapshot(pageIndex);
       eraserSnapshotTaken = true;
     }
+    var canKeepIndex =
+        eraserMode == EraserMode.pixel &&
+        activeIndex != null &&
+        identical(activeIndex.contents, contents) &&
+        activeIndex.length == contents.length &&
+        activeIndex.revision == expectedRevision &&
+        _revision == expectedRevision;
     for (final entry in changes.entries) {
-      contents.removeAt(entry.key);
-      contents.insertAll(entry.key, entry.value.newContent);
+      final index = entry.key;
+      final delta = entry.value;
+      if (delta.newContent.length == 1) {
+        final replacement = delta.newContent.first;
+        if (canKeepIndex &&
+            (delta.delete ||
+                !_preservesEraserBounds(contents[index], replacement))) {
+          canKeepIndex = false;
+        }
+        contents[index] = replacement;
+      } else {
+        canKeepIndex = false;
+        contents.removeAt(index);
+        contents.insertAll(index, delta.newContent);
+      }
     }
+    final revisionBeforeDirty = _revision;
     hasUnsavedChanges = true;
+    if (canKeepIndex &&
+        activeIndex != null &&
+        identical(_eraserIndex, activeIndex) &&
+        _revision == revisionBeforeDirty + 1) {
+      activeIndex.revision = _revision;
+    } else {
+      _eraserIndex = null;
+    }
     pageStackKeys[pageIndex]?.currentState?.setPageData(
       file!.pages![pageIndex],
     );
@@ -1726,6 +2015,8 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
 
   void undo() {
     if (undoStack.isEmpty) return;
+    _eraserBounds.clear();
+    _eraserIndex = null;
     final last = undoStack.removeLast();
     redoStack.add(
       PageSnapshot(
@@ -1745,6 +2036,8 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
 
   void redo() {
     if (redoStack.isEmpty) return;
+    _eraserBounds.clear();
+    _eraserIndex = null;
     final future = redoStack.removeLast();
     undoStack.add(
       PageSnapshot(

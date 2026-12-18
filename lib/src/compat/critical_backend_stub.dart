@@ -17,6 +17,16 @@ Future<List<Map<String, dynamic>>> stagedRecoveries() =>
 
 Future<bool> hasBlob(String hash) =>
     throw UnsupportedError('Storage non disponibile');
+
+abstract class BlobSession {
+  Future<Set<String>> hasBlobs(Iterable<String> hashes) =>
+      throw UnsupportedError('Storage non disponibile');
+  Future<String> putBlob(Uint8List bytes) =>
+      throw UnsupportedError('Storage non disponibile');
+}
+
+Future<T> withBlobSession<T>(Future<T> Function(BlobSession session) fn) =>
+    throw UnsupportedError('Storage non disponibile');
 Future<List<Map<String, dynamic>>> retainedStates() =>
     throw UnsupportedError('Storage non disponibile');
 Future<void> compact(Set<String> live, List<Map<String, dynamic>> retained) =>

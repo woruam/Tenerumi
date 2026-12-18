@@ -152,7 +152,81 @@ Future<List<Map<String, dynamic>>> stagedRecoveries() async {
 }
 
 final warnings = <String>[];
+const _hasBlobConcurrency = 16;
+
 Future<bool> hasBlob(String hash) async => await _read('blob-$hash') != null;
+
+class BlobSession {
+  BlobSession._();
+
+  Future<Set<String>> hasBlobs(Iterable<String> hashes) async {
+    final unique = hashes is Set<String> ? hashes : hashes.toSet();
+    final found = <String>{};
+    if (unique.isEmpty) {
+      return found;
+    }
+    final db = await _database();
+    try {
+      final batch = <String>[];
+      Future<void> flush() async {
+        final tx = db.transaction('data'.toJS, 'readonly');
+        final store = tx.objectStore('data');
+        final completers = <Completer<bool>>[];
+        tx.onabort = ((Event _) {
+          for (final c in completers) {
+            if (!c.isCompleted) {
+              c.completeError(StateError('Lettura archivio browser fallita'));
+            }
+          }
+        }).toJS;
+        for (final hash in batch) {
+          final request = store.getKey('blob-$hash'.toJS);
+          final done = Completer<bool>();
+          completers.add(done);
+          request.onsuccess = ((Event _) {
+            if (!done.isCompleted) {
+              done.complete(request.result != null);
+            }
+          }).toJS;
+          request.onerror = ((Event _) {
+            if (!done.isCompleted) {
+              done.completeError(
+                StateError('Lettura archivio browser fallita'),
+              );
+            }
+          }).toJS;
+        }
+        final results = await Future.wait(completers.map((c) => c.future));
+        for (var i = 0; i < batch.length; i++) {
+          if (results[i]) {
+            found.add(batch[i]);
+          }
+        }
+        batch.clear();
+      }
+
+      for (final hash in unique) {
+        batch.add(hash);
+        if (batch.length == _hasBlobConcurrency) {
+          await flush();
+        }
+      }
+      if (batch.isNotEmpty) {
+        await flush();
+      }
+      return found;
+    } finally {
+      db.close();
+    }
+  }
+
+  Future<String> putBlob(Uint8List bytes) => _putBlobImpl(bytes);
+}
+
+Future<String> _putBlobImpl(Uint8List bytes) => putBlob(bytes);
+
+Future<T> withBlobSession<T>(Future<T> Function(BlobSession session) fn) =>
+    fn(BlobSession._());
 Future<List<Map<String, dynamic>>> retainedStates() async {
   final states = <Map<String, dynamic>>[];
   for (final key in ['state', 'state-previous']) {

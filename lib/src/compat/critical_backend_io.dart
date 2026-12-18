@@ -102,9 +102,10 @@ Future<void> quarantine(String raw) async {
   );
 }
 
+const _hasBlobConcurrency = 16;
 final _usage = <String, int>{};
-Future<String> putBlob(Uint8List bytes) async {
-  final root = await _root();
+
+Future<String> _putBlobInRoot(Directory root, Uint8List bytes) async {
   final key = await responsiveHash(bytes);
   final file = File('${root.path}/$key.blob');
   if (!await file.exists()) {
@@ -123,6 +124,52 @@ Future<String> putBlob(Uint8List bytes) async {
   }
   return key;
 }
+
+Future<Set<String>> _hasBlobsInRoot(
+  Directory root,
+  Iterable<String> hashes,
+) async {
+  final unique = hashes is Set<String> ? hashes : hashes.toSet();
+  final found = <String>{};
+  if (unique.isEmpty) return found;
+  final batch = <String>[];
+  Future<void> flush() async {
+    final results = await Future.wait([
+      for (final hash in batch) File('${root.path}/$hash.blob').exists(),
+    ]);
+    for (var i = 0; i < batch.length; i++) {
+      if (results[i]) found.add(batch[i]);
+    }
+    batch.clear();
+  }
+
+  for (final hash in unique) {
+    batch.add(hash);
+    if (batch.length == _hasBlobConcurrency) await flush();
+  }
+  if (batch.isNotEmpty) await flush();
+  return found;
+}
+
+Future<String> putBlob(Uint8List bytes) async =>
+    _putBlobInRoot(await _root(), bytes);
+
+class BlobSession {
+  BlobSession._();
+  Future<Directory>? _rootFuture;
+  Future<Directory> _resolveRoot() => _rootFuture ??= _root();
+  Future<Set<String>> hasBlobs(Iterable<String> hashes) async {
+    final unique = hashes is Set<String> ? hashes : hashes.toSet();
+    if (unique.isEmpty) return <String>{};
+    return _hasBlobsInRoot(await _resolveRoot(), unique);
+  }
+
+  Future<String> putBlob(Uint8List bytes) async =>
+      _putBlobInRoot(await _resolveRoot(), bytes);
+}
+
+Future<T> withBlobSession<T>(Future<T> Function(BlobSession session) fn) =>
+    fn(BlobSession._());
 
 Future<Uint8List> getBlob(String key) async {
   if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(key))

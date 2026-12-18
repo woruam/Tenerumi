@@ -194,8 +194,8 @@ abstract class XppStroke extends XppContent {
 
       // Forme geometriche: linea NETTA a spessore uniforme (niente perfect_freehand).
       if (isShape) {
-        final Offset off = offset;
-        double sw = points!.first.width ?? 2.5;
+        final samples = points!;
+        double sw = samples.first.width ?? 2.5;
         if (sw < 1.0) sw = 1.0;
         final Paint sp = Paint()
           ..color = colorToUse
@@ -204,23 +204,10 @@ abstract class XppStroke extends XppContent {
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..isAntiAlias = true;
-        final XppStrokePoint a = points!.first, b = points!.last;
-        final bool closed = ((a.x! - b.x!).abs() + (a.y! - b.y!).abs()) < 1.0;
-        final List<Offset> pts = [
-          for (final pt in points!) Offset(pt.x! - off.dx, pt.y! - off.dy),
-        ];
-        Path shapePath;
-        if (smooth && pts.length >= 4) {
-          // forme curve (cerchio/sfera/cilindro): curva Bezier liscia a ogni zoom
-          shapePath = _smoothPath(pts, closed);
-        } else {
-          shapePath = Path()..moveTo(pts.first.dx, pts.first.dy);
-          for (int i = 1; i < pts.length; i++) {
-            shapePath.lineTo(pts[i].dx, pts[i].dy);
-          }
-          if (closed) shapePath.close();
-        }
-        canvas.drawPath(shapePath, sp);
+        canvas.drawPath(
+          XppStrokePainter._shapePath(samples, offset, smooth: smooth),
+          sp,
+        );
         return;
       }
 
@@ -448,6 +435,8 @@ class XppStrokePainter extends CustomPainter {
   @visibleForTesting
   static int debugPathBuilds = 0;
   @visibleForTesting
+  static int debugShapePathBuilds = 0;
+  @visibleForTesting
   static int debugBoundsBuilds = 0;
   @visibleForTesting
   static int get debugRetainedSamples => _retainedSamples;
@@ -464,10 +453,38 @@ class XppStrokePainter extends CustomPainter {
   // remain weakly discoverable until memory pressure collects them, avoiding
   // sequential repaint thrash without retaining every visited document's paths.
   static final _paths = Expando<WeakReference<_CachedInkPath>>();
-  static final _workingPaths = LinkedHashMap<_CachedInkPath, int>.identity();
+  static final _shapePaths = Expando<WeakReference<_CachedShapePath>>();
+  static final _workingPaths = LinkedHashMap<Object, int>.identity();
   static int _retainedSamples = 0;
   static const _maxCachedStrokes = 64;
   static const _maxCachedSamples = 25000;
+
+  static void _retainPath(Object cached, int sampleCount) {
+    if (sampleCount > _maxCachedSamples) return;
+    _retainedSamples -= _workingPaths.remove(cached) ?? 0;
+    while (_workingPaths.isNotEmpty &&
+        (_workingPaths.length >= _maxCachedStrokes ||
+            _retainedSamples + sampleCount > _maxCachedSamples)) {
+      _retainedSamples -= _workingPaths.remove(_workingPaths.keys.first)!;
+    }
+    _workingPaths[cached] = sampleCount;
+    _retainedSamples += sampleCount;
+  }
+
+  static Path _shapePath(
+    List<XppStrokePoint> samples,
+    Offset offset, {
+    required bool smooth,
+  }) {
+    var cached = _shapePaths[samples]?.target;
+    if (cached == null || cached.smooth != smooth) {
+      debugShapePathBuilds++;
+      cached = _CachedShapePath(samples, offset, smooth: smooth);
+      _shapePaths[samples] = WeakReference(cached);
+    }
+    _retainPath(cached, samples.length);
+    return cached.path;
+  }
 
   XppStrokePainter({
     this.points,
@@ -503,18 +520,11 @@ class XppStrokePainter extends CustomPainter {
         pressureSensitive,
         immutable: _immutableSamples,
       );
-    }
-    if (samples.length <= _maxCachedSamples) {
-      _paths[samples] = WeakReference(cached);
-      _retainedSamples -= _workingPaths.remove(cached) ?? 0;
-      while (_workingPaths.isNotEmpty &&
-          (_workingPaths.length >= _maxCachedStrokes ||
-              _retainedSamples + samples.length > _maxCachedSamples)) {
-        _retainedSamples -= _workingPaths.remove(_workingPaths.keys.first)!;
+      if (samples.length <= _maxCachedSamples || _immutableSamples) {
+        _paths[samples] = WeakReference(cached);
       }
-      _workingPaths[cached] = samples.length;
-      _retainedSamples += samples.length;
     }
+    _retainPath(cached, samples.length);
     final origin = topLeft ?? Offset.zero;
     canvas.save();
     canvas.translate(-origin.dx, -origin.dy);
@@ -560,6 +570,39 @@ class _CachedInkPath {
       if (!identical(previous[i], points[i])) return false;
     }
     return true;
+  }
+}
+
+class _CachedShapePath {
+  final bool smooth;
+  final Path path;
+
+  _CachedShapePath(
+    List<XppStrokePoint> points,
+    Offset offset, {
+    required this.smooth,
+  }) : path = _buildShapePath(points, offset, smooth: smooth);
+
+  static Path _buildShapePath(
+    List<XppStrokePoint> points,
+    Offset offset, {
+    required bool smooth,
+  }) {
+    final XppStrokePoint a = points.first, b = points.last;
+    final bool closed = ((a.x! - b.x!).abs() + (a.y! - b.y!).abs()) < 1.0;
+    final List<Offset> pts = [
+      for (final pt in points) Offset(pt.x! - offset.dx, pt.y! - offset.dy),
+    ];
+    if (smooth && pts.length >= 4) {
+      // forme curve (cerchio/sfera/cilindro): curva Bezier liscia a ogni zoom
+      return _smoothPath(pts, closed);
+    }
+    final Path shapePath = Path()..moveTo(pts.first.dx, pts.first.dy);
+    for (int i = 1; i < pts.length; i++) {
+      shapePath.lineTo(pts[i].dx, pts[i].dy);
+    }
+    if (closed) shapePath.close();
+    return shapePath;
   }
 }
 

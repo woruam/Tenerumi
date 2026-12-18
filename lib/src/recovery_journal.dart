@@ -45,6 +45,13 @@ class _StrokeFragment {
       listEquals(cuts, stroke.erasures);
 }
 
+typedef _PendingCachedFragment = ({
+  List<String> target,
+  int index,
+  XppStroke stroke,
+  _StrokeFragment cached,
+});
+
 /// Content-addressed, complete recovery manifests. Unchanged immutable ink
 /// reuses its previous fragment; media is stored once outside XML/base64/GZIP.
 abstract final class RecoveryJournal {
@@ -52,24 +59,16 @@ abstract final class RecoveryJournal {
   static int writtenFragments = 0, reusedFragments = 0;
   @visibleForTesting
   static int offloadedStrokeFragments = 0;
-  static int _xmlBytes = 0;
-  static Future<String> _fragment(XppContent content, String localId) async {
-    if (content is XppStroke && content.points != null) {
-      final cached = _strokes[content.points!]?[localId];
-      if (cached != null &&
-          cached.matches(content) &&
-          await CriticalData.hasBlob(cached.hash)) {
-        reusedFragments++;
-        _xmlBytes += cached.bytes;
-        if (_xmlBytes > 64 * 1024 * 1024)
-          throw StateError('Recupero XML troppo grande');
-        return cached.hash;
-      }
-    }
+  static Future<String> _writeFragment(
+    XppContent content,
+    String localId,
+    CriticalBlobSession session,
+    void Function(int delta) addXmlBytes,
+  ) async {
     late Uint8List bytes;
     if (content is XppImage) {
       if (content.data == null) throw StateError('Immagine senza dati');
-      final blob = await CriticalData.putBlob(content.data!);
+      final blob = await session.putBlob(content.data!);
       final xml = XppImage(
         data: Uint8List(0),
         topLeft: content.topLeft,
@@ -90,10 +89,8 @@ abstract final class RecoveryJournal {
     }
     if (bytes.length > 32 * 1024 * 1024)
       throw StateError('Frammento di recupero troppo grande');
-    _xmlBytes += bytes.length;
-    if (_xmlBytes > 64 * 1024 * 1024)
-      throw StateError('Recupero XML troppo grande');
-    final hash = await CriticalData.putBlob(bytes);
+    addXmlBytes(bytes.length);
+    final hash = await session.putBlob(bytes);
     writtenFragments++;
     if (content is XppStroke && content.points != null) {
       (_strokes[content.points!] ??= {})[localId] = _StrokeFragment(
@@ -107,89 +104,155 @@ abstract final class RecoveryJournal {
 
   static Future<String> write(XppFile snapshot) async {
     snapshot.validateSaveLimits();
-    _xmlBytes = 0;
+    var xmlBytes = 0;
+    void addXmlBytes(int delta) {
+      xmlBytes += delta;
+      if (xmlBytes > 64 * 1024 * 1024) {
+        throw StateError('Recupero XML troppo grande');
+      }
+    }
+
     var contentNodes = 0;
     FlashcardLimits.validate(snapshot.flashcards.values);
-    final pages = <Map<String, dynamic>>[];
-    var count = 0;
-    for (final page in snapshot.pages ?? <XppPage>[]) {
-      if (++count > DocumentLimits.standard.pages)
-        throw StateError('Troppe pagine');
-      final layers = <Map<String, dynamic>>[];
-      for (final layer in page.layers ?? <XppLayer>[]) {
-        final content = <String>[];
-        for (final item
-            in layer.content?.whereType<XppContent>() ?? <XppContent>[]) {
-          if (++contentNodes > 200000)
-            throw StateError('Troppi contenuti nel recupero');
-          content.add(await _fragment(item, snapshot.localId));
+    return CriticalData.withBlobSession((session) async {
+      const pendingBatchSize = 256;
+      final pages = <Map<String, dynamic>>[];
+      final pending = <_PendingCachedFragment>[];
+      final hashesToCheck = <String>{};
+      Future<void> flushPending() async {
+        if (pending.isEmpty) {
+          return;
         }
-        layers.add({
-          'name': layer.name,
-          'visible': layer.visible,
-          'locked': layer.locked,
-          'content': content,
+        final existing = await session.hasBlobs(hashesToCheck);
+        for (final entry in pending) {
+          if (entry.cached.matches(entry.stroke) &&
+              existing.contains(entry.cached.hash)) {
+            reusedFragments++;
+            addXmlBytes(entry.cached.bytes);
+            continue;
+          }
+          final hash = await _writeFragment(
+            entry.stroke,
+            snapshot.localId,
+            session,
+            addXmlBytes,
+          );
+          entry.target[entry.index] = hash;
+          if (hashesToCheck.contains(hash)) {
+            existing.add(hash);
+          }
+        }
+        pending.clear();
+        hashesToCheck.clear();
+      }
+
+      var count = 0;
+      for (final page in snapshot.pages ?? <XppPage>[]) {
+        if (++count > DocumentLimits.standard.pages) {
+          throw StateError('Troppe pagine');
+        }
+        final layers = <Map<String, dynamic>>[];
+        for (final layer in page.layers ?? <XppLayer>[]) {
+          final content = <String>[];
+          for (final item
+              in layer.content?.whereType<XppContent>() ?? <XppContent>[]) {
+            if (++contentNodes > 200000) {
+              throw StateError('Troppi contenuti nel recupero');
+            }
+            if (item is XppStroke && item.points != null) {
+              final cached = _strokes[item.points!]?[snapshot.localId];
+              if (cached != null && cached.matches(item)) {
+                pending.add((
+                  target: content,
+                  index: content.length,
+                  stroke: item,
+                  cached: cached,
+                ));
+                hashesToCheck.add(cached.hash);
+                content.add(cached.hash);
+                if (pending.length >= pendingBatchSize) {
+                  await flushPending();
+                }
+                continue;
+              }
+            }
+            content.add(
+              await _writeFragment(
+                item,
+                snapshot.localId,
+                session,
+                addXmlBytes,
+              ),
+            );
+          }
+          layers.add({
+            'name': layer.name,
+            'visible': layer.visible,
+            'locked': layer.locked,
+            'content': content,
+          });
+        }
+        pages.add({
+          'shell': XppPage(
+            pageSize: page.pageSize,
+            background: page.background,
+            layers: [],
+            infinite: page.infinite,
+          ).toXmlElement().toXmlString(),
+          'layers': layers,
         });
       }
-      pages.add({
-        'shell': XppPage(
-          pageSize: page.pageSize,
-          background: page.background,
-          layers: [],
-          infinite: page.infinite,
-        ).toXmlElement().toXmlString(),
-        'layers': layers,
-      });
-    }
-    final pdfs = <String, String>{},
-        recordings = <Map<String, dynamic>>[],
-        cards = <Map<String, dynamic>>[];
-    for (final e in snapshot.pdfAttachments.entries) {
-      pdfs[e.key] = await CriticalData.putBlob(e.value);
-    }
-    for (final rec in snapshot.recordings.values) {
-      recordings.add({
-        'id': rec.id,
-        'duration': rec.durationMs,
-        'blob': await CriticalData.putBlob(rec.bytes),
-      });
-    }
-    for (final card in snapshot.flashcards.values) {
-      Future<Map<String, dynamic>> side(FlashcardSide value) async => {
-        'text': value.text,
-        'page': value.page,
-        if (value.image != null)
-          'blob': await CriticalData.putBlob(value.image!),
+      await flushPending();
+      final pdfs = <String, String>{},
+          recordings = <Map<String, dynamic>>[],
+          cards = <Map<String, dynamic>>[];
+      for (final e in snapshot.pdfAttachments.entries) {
+        pdfs[e.key] = await session.putBlob(e.value);
+      }
+      for (final rec in snapshot.recordings.values) {
+        recordings.add({
+          'id': rec.id,
+          'duration': rec.durationMs,
+          'blob': await session.putBlob(rec.bytes),
+        });
+      }
+      for (final card in snapshot.flashcards.values) {
+        Future<Map<String, dynamic>> side(FlashcardSide value) async => {
+          'text': value.text,
+          'page': value.page,
+          if (value.image != null) 'blob': await session.putBlob(value.image!),
+        };
+        cards.add({
+          'id': card.id,
+          'front': await side(card.front),
+          'back': await side(card.back),
+        });
+      }
+      final value = {
+        'schema': 3,
+        'id': snapshot.documentId,
+        'localId': snapshot.localId,
+        'title': snapshot.title,
+        'tag': snapshot.tag,
+        'source': snapshot.sourcePath,
+        'baseHash': snapshot.originHash,
+        'modifiedAt': snapshot.modifiedAt?.toIso8601String(),
+        'auto': snapshot.autoGeneratePages,
+        'defaultPaper': snapshot.defaultPaper.toMap(),
+        'warnings': snapshot.importWarnings,
+        'pages': pages,
+        'pdfs': pdfs,
+        'audio': recordings,
+        'cards': cards,
+        if (snapshot.previewImage != null)
+          'preview': await session.putBlob(snapshot.previewImage!),
       };
-      cards.add({
-        'id': card.id,
-        'front': await side(card.front),
-        'back': await side(card.back),
-      });
-    }
-    final value = {
-      'schema': 3,
-      'id': snapshot.documentId,
-      'localId': snapshot.localId,
-      'title': snapshot.title,
-      'tag': snapshot.tag,
-      'source': snapshot.sourcePath,
-      'baseHash': snapshot.originHash,
-      'modifiedAt': snapshot.modifiedAt?.toIso8601String(),
-      'auto': snapshot.autoGeneratePages,
-      'defaultPaper': snapshot.defaultPaper.toMap(),
-      'warnings': snapshot.importWarnings,
-      'pages': pages,
-      'pdfs': pdfs,
-      'audio': recordings,
-      'cards': cards,
-      if (snapshot.previewImage != null)
-        'preview': await CriticalData.putBlob(snapshot.previewImage!),
-    };
-    final bytes = Uint8List.fromList(utf8.encode(jsonEncode(value)));
-    if (bytes.length > 16 * 1024 * 1024)
-      throw StateError('Manifesto del recupero troppo grande');
-    return CriticalData.putBlob(bytes);
+      final bytes = Uint8List.fromList(utf8.encode(jsonEncode(value)));
+      if (bytes.length > 16 * 1024 * 1024) {
+        throw StateError('Manifesto del recupero troppo grande');
+      }
+      return session.putBlob(bytes);
+    });
   }
 
   static Future<XppFile> read(String hash) async {

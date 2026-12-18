@@ -80,6 +80,15 @@ abstract final class CriticalData {
     return backend.hasBlob(hash);
   }
 
+  static Future<T> withBlobSession<T>(
+    Future<T> Function(CriticalBlobSession session) fn,
+  ) {
+    if (inMemoryForTests) return fn(CriticalBlobSession._(true, null));
+    return backend.withBlobSession(
+      (session) => fn(CriticalBlobSession._(false, session)),
+    );
+  }
+
   static DateTime? _lastCollection;
   static final _references = <String, List<String>>{};
   static Future<void> collectGarbage({bool force = false}) =>
@@ -298,39 +307,43 @@ abstract final class CriticalData {
     if (!inMemoryForTests) await backend.quarantine(raw);
   }
 
+  static final _blobHashPattern = RegExp(r'^[a-f0-9]{64}$');
+  static final _xmlBlobRefPattern = RegExp(r'osipp-blob="([a-f0-9]{64})"');
+
+  static void _recordReferences(String key, Uint8List bytes) {
+    final refs = <String>[];
+    if (bytes.isNotEmpty && bytes.length <= 32 * 1024 * 1024) {
+      if (bytes.first == 123) {
+        try {
+          void scan(Object? v) {
+            if (v is String && _blobHashPattern.hasMatch(v)) refs.add(v);
+            if (v is Map) {
+              for (final child in v.values) {
+                scan(child);
+              }
+            }
+            if (v is List) {
+              for (final child in v) {
+                scan(child);
+              }
+            }
+          }
+
+          scan(jsonDecode(utf8.decode(bytes)));
+        } catch (_) {}
+      } else if (bytes.first == 60) {
+        for (final match in _xmlBlobRefPattern.allMatches(utf8.decode(bytes))) {
+          refs.add(match[1]!);
+        }
+      }
+    }
+    _references[key] = refs;
+  }
+
   static Future<String> putBlob(Uint8List bytes) async {
     if (!inMemoryForTests) {
       final key = await backend.putBlob(bytes);
-      final refs = <String>[];
-      if (bytes.isNotEmpty && bytes.length <= 32 * 1024 * 1024) {
-        if (bytes.first == 123) {
-          try {
-            void scan(Object? v) {
-              if (v is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(v))
-                refs.add(v);
-              if (v is Map) {
-                for (final child in v.values) {
-                  scan(child);
-                }
-              }
-              if (v is List) {
-                for (final child in v) {
-                  scan(child);
-                }
-              }
-            }
-
-            scan(jsonDecode(utf8.decode(bytes)));
-          } catch (_) {}
-        } else if (bytes.first == 60) {
-          for (final match in RegExp(
-            r'osipp-blob="([a-f0-9]{64})"',
-          ).allMatches(utf8.decode(bytes))) {
-            refs.add(match[1]!);
-          }
-        }
-      }
-      _references[key] = refs;
+      _recordReferences(key, bytes);
       return key;
     }
     final key = sha256.convert(bytes).toString();
@@ -375,4 +388,40 @@ abstract final class CriticalData {
       inMemoryForTests
       ? List.of(_memoryRecoveries[await _namespace()] ?? [])
       : backend.stagedRecoveries();
+}
+
+/// Write-scoped handle that reuses the resolved storage root for one commit.
+class CriticalBlobSession {
+  CriticalBlobSession._(this._inMemory, this._backend);
+  final bool _inMemory;
+  final backend.BlobSession? _backend;
+  String? _namespaceCache;
+
+  Future<String> _resolveNamespace() async =>
+      _namespaceCache ??= await CriticalData._namespace();
+
+  Future<Set<String>> hasBlobs(Iterable<String> hashes) async {
+    final unique = hashes is Set<String> ? hashes : hashes.toSet();
+    if (unique.isEmpty) return <String>{};
+    if (_inMemory) {
+      final blobs = CriticalData._memoryBlobs[await _resolveNamespace()];
+      if (blobs == null) return <String>{};
+      return {
+        for (final hash in unique)
+          if (blobs.containsKey(hash)) hash,
+      };
+    }
+    return _backend!.hasBlobs(unique);
+  }
+
+  Future<String> putBlob(Uint8List bytes) async {
+    if (!_inMemory) {
+      final key = await _backend!.putBlob(bytes);
+      CriticalData._recordReferences(key, bytes);
+      return key;
+    }
+    final key = sha256.convert(bytes).toString();
+    (CriticalData._memoryBlobs[await _resolveNamespace()] ??= {})[key] = bytes;
+    return key;
+  }
 }

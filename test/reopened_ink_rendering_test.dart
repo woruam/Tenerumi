@@ -164,4 +164,109 @@ void main() {
     draw(false);
     expect(XppStrokePainter.debugPathBuilds - before, 4);
   });
+
+  testWidgets(
+    'shapes reuse cached paths and invalidate on smooth or transform',
+    (tester) async {
+      await tester.runAsync(() async {
+        final shape =
+            XppStrokePen(
+                color: Colors.red,
+                points: [
+                  XppStrokePoint(x: 40, y: 40, width: 3),
+                  XppStrokePoint(x: 100, y: 20, width: 3),
+                  XppStrokePoint(x: 140, y: 80, width: 3),
+                  XppStrokePoint(x: 80, y: 120, width: 3),
+                  XppStrokePoint(x: 40, y: 40, width: 3),
+                ],
+              )
+              ..isShape = true
+              ..smooth = true;
+        final shared = shape.copyWithSharedPoints();
+        final before = XppStrokePainter.debugShapePathBuilds;
+        final smoothPixels = await pixels([shape]);
+        expect(await pixels([shape]), smoothPixels);
+        expect(await pixels([shared]), smoothPixels);
+        expect(XppStrokePainter.debugShapePathBuilds - before, 1);
+
+        shape.smooth = false;
+        final polyPixels = await pixels([shape]);
+        expect(polyPixels, isNot(smoothPixels));
+        expect(await pixels([shape]), polyPixels);
+        expect(XppStrokePainter.debugShapePathBuilds - before, 2);
+
+        shape.translate(const Offset(15, 20));
+        final movedPixels = await pixels([shape]);
+        expect(movedPixels, isNot(polyPixels));
+        expect(await pixels([shape]), movedPixels);
+        expect(XppStrokePainter.debugShapePathBuilds - before, 3);
+
+        shape.scaleBy(1.1, Offset.zero);
+        final scaledPixels = await pixels([shape]);
+        expect(scaledPixels, isNot(movedPixels));
+        expect(XppStrokePainter.debugShapePathBuilds - before, 4);
+
+        expect(await pixels([shared]), smoothPixels);
+        expect(XppStrokePainter.debugShapePathBuilds - before, 5);
+      });
+    },
+  );
+
+  test(
+    'bounded cache enforces limits across shapes and huge immutable strokes',
+    () {
+      final shapes = List.generate(
+        70,
+        (i) => XppStrokePen(
+          color: Colors.black,
+          points: [
+            XppStrokePoint(x: 20, y: 20.0 + i * 10, width: 2),
+            XppStrokePoint(x: 80, y: 20.0 + i * 10, width: 2),
+            XppStrokePoint(x: 80, y: 28.0 + i * 10, width: 2),
+            XppStrokePoint(x: 20, y: 28.0 + i * 10, width: 2),
+          ],
+        )..isShape = true,
+      );
+      repaint(shapes);
+      final retainedPaths = XppStrokePainter.debugRetainedPaths;
+      final retainedSamples = XppStrokePainter.debugRetainedSamples;
+      expect(retainedPaths, 64);
+      expect(retainedSamples, lessThanOrEqualTo(25000));
+
+      final hugePoints = List.generate(
+        25001,
+        (i) =>
+            XppStrokePoint(x: 20.0 + (i % 500), y: 20.0 + (i ~/ 500), width: 2),
+      );
+      final hugeStroke = XppStrokePen(color: Colors.black, points: hugePoints);
+      final hugeShape = XppStrokePen(color: Colors.black, points: hugePoints)
+        ..isShape = true;
+
+      final inkBefore = XppStrokePainter.debugPathBuilds;
+      final shapeBefore = XppStrokePainter.debugShapePathBuilds;
+      repaint([hugeStroke]);
+      expect(XppStrokePainter.debugPathBuilds - inkBefore, 1);
+      repaint([hugeStroke]);
+      expect(
+        XppStrokePainter.debugPathBuilds - inkBefore,
+        lessThanOrEqualTo(2),
+      );
+      expect(XppStrokePainter.debugRetainedPaths, retainedPaths);
+      expect(XppStrokePainter.debugRetainedSamples, retainedSamples);
+
+      repaint([hugeShape]);
+      expect(XppStrokePainter.debugShapePathBuilds - shapeBefore, 1);
+      repaint([hugeShape]);
+      expect(
+        XppStrokePainter.debugShapePathBuilds - shapeBefore,
+        lessThanOrEqualTo(2),
+      );
+      expect(XppStrokePainter.debugRetainedPaths, retainedPaths);
+      expect(XppStrokePainter.debugRetainedSamples, retainedSamples);
+
+      final warmShapeBefore = XppStrokePainter.debugShapePathBuilds;
+      repaint(shapes.sublist(60));
+      expect(XppStrokePainter.debugShapePathBuilds, warmShapeBefore);
+    },
+  );
 }

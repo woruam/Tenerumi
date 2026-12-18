@@ -295,9 +295,25 @@ class XppFile {
       bytes[3] == 0x46 &&
       bytes[4] == 0x2d;
 
+  static final _tokenPattern = RegExp(r'\S+');
+
+  static void _checkNumber(
+    double number, {
+    double min = -DocumentLimits.maxCoordinate,
+    double max = DocumentLimits.maxCoordinate,
+  }) {
+    if (!number.isFinite || number < min || number > max) {
+      throw const FormatException(
+        'Dimensione o coordinata del documento non valida',
+      );
+    }
+  }
+
   static XppFile _parseFile(Map<String, Object?> input) {
     final limits = input['limits'] as DocumentLimits;
     final budget = DocumentImportBudget(limits);
+    final strokeWidths = <double>[];
+    final strokePoints = <XppStrokePoint>[];
     List<int> bytes = decodeBoundedGzip(
       input['bytes'] as Uint8List,
       maxInput: limits.compressedBytes,
@@ -514,7 +530,7 @@ class XppFile {
         // Visit each element once; XML order is the painting order.
         for (final node in layer.childElements) {
           attributes(node, switch (node.name.local) {
-            'stroke' => {
+            'stroke' => const {
               'tool',
               'color',
               'width',
@@ -527,12 +543,19 @@ class XppFile {
               'osipp-audio-end',
               'osipp-audio-times',
             },
-            'text' => {'color', 'size', 'font', 'x', 'y'},
-            'image' => {'left', 'top', 'right', 'bottom'},
-            'teximage' => {'text', 'color', 'left', 'top', 'right', 'bottom'},
-            _ => <String>{},
+            'text' => const {'color', 'size', 'font', 'x', 'y'},
+            'image' => const {'left', 'top', 'right', 'bottom'},
+            'teximage' => const {
+              'text',
+              'color',
+              'left',
+              'top',
+              'right',
+              'bottom',
+            },
+            _ => const <String>{},
           });
-          if (![
+          if (!const [
             'stroke',
             'text',
             'image',
@@ -594,8 +617,10 @@ class XppFile {
                 var bottom = documentNumber(texElement.getAttribute('bottom'));
                 if (right == 0 && bottom == 0) {
                   final length = (texElement.getAttribute('text') ?? '').length;
-                  right = documentNumber('${left + math.max(1, length) * 10}');
-                  bottom = documentNumber('${top + 24}');
+                  right = left + math.max(1, length) * 10;
+                  _checkNumber(right);
+                  bottom = top + 24;
+                  _checkNumber(bottom);
                 }
                 if (right <= left || bottom <= top) {
                   throw const FormatException(
@@ -631,16 +656,15 @@ class XppFile {
                     continue;
                 }
                 Color color = parseColor(strokeElement.getAttribute('color'));
-                List<XppStrokePoint> points = [];
-                final tokens = RegExp(r'\S+');
-                final widths = <double>[];
-                for (final token in tokens.allMatches(
+                strokeWidths.clear();
+                for (final token in _tokenPattern.allMatches(
                   strokeElement.getAttribute('width') ?? '',
                 )) {
-                  if (widths.length >= limits.points - budget.pointCount + 1) {
+                  if (strokeWidths.length >=
+                      limits.points - budget.pointCount + 1) {
                     throw const FormatException('Troppi spessori nel tratto');
                   }
-                  widths.add(
+                  strokeWidths.add(
                     documentNumber(
                       token.group(0),
                       min: 0,
@@ -648,12 +672,16 @@ class XppFile {
                     ),
                   );
                 }
-                if (widths.isEmpty) {
+                if (strokeWidths.isEmpty) {
                   throw const FormatException('Spessore del tratto mancante');
                 }
-                final coordinates = tokens
+                final firstWidth = strokeWidths.first;
+                final widthCount = strokeWidths.length;
+                strokePoints.clear();
+                final coordinates = _tokenPattern
                     .allMatches(strokeElement.innerText)
                     .iterator;
+                var index = 0;
                 while (coordinates.moveNext()) {
                   final x = documentNumber(coordinates.current.group(0));
                   if (!coordinates.moveNext()) {
@@ -661,29 +689,29 @@ class XppFile {
                   }
                   final y = documentNumber(coordinates.current.group(0));
                   budget.points(1); // Check before allocating another point.
-                  final index = points.length;
                   if (index % 1024 == 0) budget.checkTime();
-                  points.add(
+                  strokePoints.add(
                     XppStrokePoint(
-                      width: index < widths.length
-                          ? widths[index]
-                          : widths.first,
+                      width: index < widthCount
+                          ? strokeWidths[index]
+                          : firstWidth,
                       x: x,
                       y: y,
                     ),
                   );
+                  index++;
                 }
-                if (points.isEmpty) {
+                if (strokePoints.isEmpty) {
                   throw const FormatException('Coordinate incomplete');
                 }
-                if (widths.length > points.length + 1) {
+                if (widthCount > strokePoints.length + 1) {
                   throw const FormatException('Troppi spessori nel tratto');
                 }
                 final stroke =
                     XppStroke.byTool(
                         tool: tool,
                         color: color,
-                        points: points,
+                        points: strokePoints,
                         isShape:
                             strokeElement.getAttribute('osipp-shape') == 'true',
                         smooth:
@@ -695,19 +723,19 @@ class XppFile {
                       )
                       ..audioLink = StrokeAudioLink.decode(
                         strokeElement,
-                        points.length,
+                        strokePoints.length,
                       )
                       ..erasures = StrokeErasure.decode(
                         strokeElement.getAttribute('osipp-erasures'),
                       );
                 budget.points(stroke.erasures.length);
                 for (final erasure in stroke.erasures) {
-                  documentNumber('${erasure.start.dx}');
-                  documentNumber('${erasure.start.dy}');
-                  documentNumber('${erasure.end.dx}');
-                  documentNumber('${erasure.end.dy}');
-                  documentNumber(
-                    '${erasure.radius}',
+                  _checkNumber(erasure.start.dx);
+                  _checkNumber(erasure.start.dy);
+                  _checkNumber(erasure.end.dx);
+                  _checkNumber(erasure.end.dy);
+                  _checkNumber(
+                    erasure.radius,
                     min: 0.001,
                     max: DocumentLimits.maxWidth,
                   );
