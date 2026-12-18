@@ -26,7 +26,7 @@ class CleanupAudio implements NoteAudioBackend {
         return null;
       case 'stop':
         return {'bytes': original, 'duration': 1000, 'cleanup': needsCleanup};
-      case 'cleanSegment':
+      case 'cleanRecording':
         if (!requested.isCompleted) requested.complete();
         return cleaned.future;
       case 'recover':
@@ -35,7 +35,7 @@ class CleanupAudio implements NoteAudioBackend {
                 {'id': 'recovered', 'state': 'ready', 'duration': 1000},
               ]
             : [];
-      case 'readSegment':
+      case 'readRecording':
         return {'bytes': original, 'duration': 1000, 'cleanup': true};
       case 'position':
         return {'recording': true, 'position': 0, 'playing': false};
@@ -97,27 +97,36 @@ void main() {
   });
 
   test(
-    'segment rotation restarts capture without waiting for cleanup',
+    'one continuous recording keeps absolute stroke timestamps beyond 30 s',
     () async {
       final backend = CleanupAudio();
-      final audio = controller(backend);
+      var now = 1000;
+      final audio = controller(backend, clock: () => now);
       await audio.start();
-      final originalId = audio.recordingId!;
-      await audio.rotateSegment();
-      await backend.requested.future;
-      expect(backend.starts.length, 2);
+      final id = audio.recordingId!;
+      final input = audio.beginInput();
+      audio.sampleInput(input);
+      now = 31000; // beyond the former 30 s segment boundary
+      audio.sampleInput(input);
+      now = 45000;
+      final link = audio.endInput(input, 2)!;
       expect(audio.recording, isTrue);
-      expect(audio.recordingId, isNot(originalId));
+      expect(audio.recordingId, id);
+      expect(backend.starts.length, 1);
+      expect(link.recordingId, id);
+      expect(link.startMs, 1000);
+      expect(link.endMs, 45000);
+      expect(link.samples, [1000, 31000]);
+      final stop = audio.stop();
+      await backend.requested.future;
       expect(audio.cleaning, isTrue);
-      expect(audio.beginInput()!.id, audio.recordingId);
       backend.cleaned.complete({
         'bytes': Uint8List.fromList([9]),
         'applied': true,
       });
-      backend.needsCleanup = false;
-      await audio.stop();
-      expect(audio.document.recordings.length, 2);
-      expect(audio.document.recordings[originalId]!.bytes, [9]);
+      await stop;
+      expect(audio.document.recordings.length, 1);
+      expect(audio.document.recordings[id]!.bytes, [9]);
       await audio.close();
     },
   );
@@ -203,7 +212,7 @@ void main() {
     expect(audio.reduceNoise, isFalse);
     expect(audio.reduceStylusTaps, isFalse);
     await audio.stop();
-    expect(backend.calls, isNot(contains('cleanSegment')));
+    expect(backend.calls, isNot(contains('cleanRecording')));
     await audio.close();
   });
 
