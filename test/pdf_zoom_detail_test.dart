@@ -132,7 +132,11 @@ class _Texture extends pdfx.PdfPageTexture {
   }
 }
 
-Widget _viewer(_Controller controller, TransformationController transform) {
+Widget _viewer(
+  _Controller controller,
+  TransformationController transform, {
+  ValueNotifier<bool>? deferListenable,
+}) {
   final viewport = GlobalKey();
   return MaterialApp(
     home: Align(
@@ -161,6 +165,7 @@ Widget _viewer(_Controller controller, TransformationController transform) {
                   pageIndex: 0,
                   transform: transform,
                   viewportKey: viewport,
+                  deferListenable: deferListenable,
                 ),
               ),
             ),
@@ -281,6 +286,35 @@ void main() {
       expect(doc.textures.single.releases, 1);
       expect(doc.releases, 1);
       expect(tester.takeException(), isNull);
+      ctrl.dispose();
+      transform.dispose();
+    },
+  );
+
+  testWidgets(
+    'deferListenable pauses initial PDF detail texture until reveal completes, then starts immediately',
+    (tester) async {
+      final ctrl = _Controller();
+      final transform = TransformationController();
+      final defer = ValueNotifier<bool>(true);
+      addTearDown(defer.dispose);
+
+      await tester.pumpWidget(
+        _viewer(ctrl, transform, deferListenable: defer),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(ctrl.documents, isEmpty);
+
+      // Reveal ends -> texture creation fires immediately (no extra 180 ms wait).
+      defer.value = false;
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pump();
+      await tester.pump();
+      expect(ctrl.documents, hasLength(1));
+      expect(find.byType(Texture), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
       ctrl.dispose();
       transform.dispose();
     },

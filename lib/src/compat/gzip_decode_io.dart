@@ -2,19 +2,21 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+const _inputChunkSize = 64 * 1024;
+
 /// Native zlib emits bounded output chunks; the sink refuses growth beyond the
 /// reader budget. GZipCodec validates CRC/trailers and all concatenated members.
 Uint8List decodeNativeGzip(Uint8List bytes, int maxOutput) {
   final output = _BoundedOutput(maxOutput);
   final decoder = GZipCodec().decoder.startChunkedConversion(output);
   try {
-    for (var offset = 0; offset < bytes.length; offset += 16384) {
+    for (var offset = 0; offset < bytes.length; offset += _inputChunkSize) {
       output.checkTime();
       decoder.add(
         Uint8List.sublistView(
           bytes,
           offset,
-          (offset + 16384).clamp(0, bytes.length),
+          (offset + _inputChunkSize).clamp(0, bytes.length),
         ),
       );
     }

@@ -11,6 +11,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const XournalppMobile());
     await tester.pumpAndSettle();
+    final allNotes = find.byKey(const ValueKey('home-all-notes'));
+    expect(allNotes, findsOneWidget);
+    await tester.tap(allNotes);
+    await tester.pumpAndSettle();
     expect(find.byType(OpenPage), findsOneWidget);
     expect(find.byType(FloatingActionButton), findsOneWidget);
     expect(find.text('No documents here'), findsOneWidget);

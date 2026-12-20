@@ -21,6 +21,8 @@ class AutosaveStore {
     _queue = null;
   }
 
+  static Future<T> withSerial<T>(Future<T> Function() fn) => _serial(fn);
+
   static Future<T> _serial<T>(Future<T> Function() fn) {
     final result = (_queue ?? Future.value()).then((_) => fn());
     final completed = result.then<void>(
@@ -50,10 +52,23 @@ class AutosaveStore {
       (e['baseHash'] == null || e['baseHash'] is String) &&
       (e['localId'] == null || e['localId'] is String) &&
       (e['modifiedAt'] == null || e['modifiedAt'] is String);
-  static Future<List<Map<String, dynamic>>> list() async {
-    final records = await CriticalData.records(indexKey, _valid);
-    final dismissed = await CriticalData.stringList('dismissedRecoveries');
-    for (final entry in await CriticalData.stagedRecoveries()) {
+  static Future<List<Map<String, dynamic>>> _listFromState(
+    Map<String, dynamic> state,
+    List<Map<String, dynamic>> staged, {
+    bool persistRepair = true,
+  }) async {
+    final records = await CriticalData.recordsFromState(
+      state,
+      indexKey,
+      _valid,
+      persistRepair: persistRepair,
+    );
+    final dismissed = await CriticalData.stringListFromState(
+      state,
+      'dismissedRecoveries',
+      persistRepair: persistRepair,
+    );
+    for (final entry in staged) {
       if (_valid(entry) &&
           !dismissed.contains(entry['token']) &&
           !records.any((e) => e['token'] == entry['token']))
@@ -78,16 +93,26 @@ class AutosaveStore {
     return records.where((e) => seen.add(e['key'] as String)).toList();
   }
 
+  static Future<List<Map<String, dynamic>>> list() async {
+    final state = await CriticalData.readSnapshot();
+    final staged = await CriticalData.stagedRecoveries();
+    return _listFromState(state, staged);
+  }
+
   static Future<void> save(XppFile file, Uint8List bytes) =>
       saveWithHash(file, bytes).then<void>((_) {});
-  static Future<String> saveWithHash(XppFile file, Uint8List bytes) => _serial(
+  static Future<String> saveWithHash(
+    XppFile file,
+    Uint8List bytes, {
+    bool commitIndex = true,
+  }) => _serial(
     () =>
         CriticalData.blobTransaction(() async {
           final blob = await CriticalData.putBlob(bytes);
-          await _commit(file, blob, 'xopp');
+          await _commit(file, blob, 'xopp', commitIndex: commitIndex);
           return blob;
-        }).then((blob) async {
-          await CriticalData.collectGarbage();
+        }).then((blob) {
+          CriticalData.scheduleGarbageCollection();
           return blob;
         }),
   );
@@ -95,10 +120,21 @@ class AutosaveStore {
     () => CriticalData.blobTransaction(() async {
       final blob = await RecoveryJournal.write(file);
       await _commit(file, blob, 'journal');
-    }).then((_) => CriticalData.collectGarbage()),
+    }).then((_) => CriticalData.scheduleGarbageCollection()),
   );
-  static Future<void> _commit(XppFile file, String blob, String format) async {
-    final previous = await list();
+  static Future<void> _commit(
+    XppFile file,
+    String blob,
+    String format, {
+    bool commitIndex = true,
+  }) async {
+    final state = await CriticalData.readSnapshot();
+    final staged = await CriticalData.stagedRecoveries();
+    final previous = await _listFromState(
+      state,
+      staged,
+      persistRepair: commitIndex,
+    );
     final generation =
         previous.fold<int>(
           0,
@@ -128,10 +164,18 @@ class AutosaveStore {
     };
     // Sidecar survives process death between the blob and the metadata commit.
     await CriticalData.stageRecovery(entry);
-    final entries = await list();
-    entries.removeWhere((e) => e['key'] == file.recoveryKey);
-    entries.add(entry);
-    await CriticalData.write(indexKey, entries);
+    if (!commitIndex) return;
+    final allStaged = [...staged, entry];
+    await CriticalData.transaction((txState) async {
+      final entries = await _listFromState(
+        txState,
+        allStaged,
+        persistRepair: false,
+      );
+      entries.removeWhere((e) => e['key'] == file.recoveryKey);
+      entries.add(entry);
+      txState[indexKey] = entries;
+    });
   }
 
   static Future<Uint8List> readBytes(Map<String, dynamic> entry) async {
@@ -148,21 +192,36 @@ class AutosaveStore {
   }
 
   static Future<Uint8List?> checkpointBytes(String key, DateTime? modifiedAt) =>
-      _serial(() async {
-        final entry = (await list())
-            .where(
-              (e) =>
-                  e['key'] == key &&
-                  e['modifiedAt'] == modifiedAt?.toUtc().toIso8601String(),
-            )
-            .firstOrNull;
-        if (entry == null) return null;
-        try {
-          return await readBytes(entry);
-        } catch (_) {
-          return null;
-        }
-      });
+      checkpointBytesWithHash(key, modifiedAt).then((entry) => entry?.bytes);
+
+  static Future<({Uint8List bytes, String? hash})?> checkpointBytesWithHash(
+    String key,
+    DateTime? modifiedAt,
+  ) => _serial(() async {
+    final entry = (await list())
+        .where(
+          (e) =>
+              e['key'] == key &&
+              e['modifiedAt'] == modifiedAt?.toUtc().toIso8601String(),
+        )
+        .firstOrNull;
+    if (entry == null) return null;
+    try {
+      final bytes = await readBytes(entry);
+      // Only a content-addressed xopp blob has a pre-verified hash matching bytes.
+      final path = entry['path'] as String?;
+      final entryHash = entry['hash'] as String?;
+      final verifiedHash =
+          entry['format'] == 'xopp' &&
+              entryHash != null &&
+              path == 'blob:$entryHash'
+          ? entryHash
+          : null;
+      return (bytes: bytes, hash: verifiedHash);
+    } catch (_) {
+      return null;
+    }
+  });
   static Future<XppFile> restore(Map<String, dynamic> entry) async {
     try {
       return await _restore(entry);
@@ -219,22 +278,32 @@ class AutosaveStore {
     return file;
   }
 
-  static Future<void> remove(String key) => _serial(() async {
-    final entries = await list();
-    final staged = await CriticalData.stagedRecoveries();
+  /// Mutates [state] in place to dismiss all recovery generations for [key].
+  /// Caller must hold [withSerial] and run inside [CriticalData.transaction].
+  static Future<void> dismissInState(
+    Map<String, dynamic> state,
+    String key, {
+    required List<Map<String, dynamic>> staged,
+  }) async {
+    final entries = await _listFromState(state, staged, persistRepair: false);
     final removed = [...entries, ...staged]
         .where((e) => e['key'] == key)
         .map((e) => e['token'])
         .whereType<String>()
         .toSet();
     entries.removeWhere((e) => e['key'] == key);
-    await CriticalData.transaction((state) async {
-      state[indexKey] = entries;
-      state['dismissedRecoveries'] = {
-        ...?(state['dismissedRecoveries'] as List?),
-        ...removed,
-      }.toList();
-    });
+    state[indexKey] = entries;
+    state['dismissedRecoveries'] = {
+      ...?(state['dismissedRecoveries'] as List?),
+      ...removed,
+    }.toList();
     // Never delete payloads in the commit path. Prior generations remain intact.
+  }
+
+  static Future<void> remove(String key) => _serial(() async {
+    final staged = await CriticalData.stagedRecoveries();
+    await CriticalData.transaction((state) async {
+      await dismissInState(state, key, staged: staged);
+    });
   });
 }

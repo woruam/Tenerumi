@@ -39,3 +39,6 @@ Future<List<Map<String, dynamic>>> libraryCandidates() =>
     throw UnsupportedError('Storage non disponibile');
 Future<void> forgetLibrary(String path) =>
     throw UnsupportedError('Storage non disponibile');
+void clearCaches() {}
+Future<DateTime?> readGcTimestamp() async => null;
+Future<void> writeGcTimestamp(DateTime timestamp) async {}

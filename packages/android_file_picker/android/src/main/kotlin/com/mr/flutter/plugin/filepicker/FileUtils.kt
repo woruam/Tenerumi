@@ -764,22 +764,21 @@ object FileUtils {
                 file.parentFile?.mkdirs()
 
                 fileInputStream = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Document stream is unavailable")
                 fileOutputStream = FileOutputStream(file)
 
-                val out = BufferedOutputStream(fileOutputStream)
-                val buffer = ByteArray(8192)
+                val buffer = ByteArray(256 * 1024)
                 var len: Int
 
-                while ((fileInputStream!!.read(buffer).also { len = it }) >= 0) {
-                    out.write(buffer, 0, len)
+                while ((fileInputStream.read(buffer).also { len = it }) >= 0) {
+                    fileOutputStream.write(buffer, 0, len)
                 }
-                out.flush()
+                fileOutputStream.flush()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to retrieve and cache file: " + e.message, e)
                 return null
             } finally {
                 try {
-                    fileOutputStream?.fd?.sync()
                     fileOutputStream?.close()
                     fileInputStream?.close()
                 } catch (ex: IOException) {

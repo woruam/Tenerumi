@@ -7,7 +7,8 @@ class PomodoroProgressIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = IconTheme.of(context).color ?? Colors.white;
+    final color =
+        IconTheme.of(context).color ?? Theme.of(context).colorScheme.onSurface;
     Widget tomato(double value) => Semantics(
       label: 'Pomodoro ${(value * 100).round()}%',
       child: CustomPaint(

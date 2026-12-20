@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 import 'ZoomableWidget.dart';
 
@@ -135,33 +136,47 @@ class _PageScrollbarState extends State<PageScrollbar>
             child: SizedBox(
               width: 36,
               height: trackHeight,
-              child: Stack(
-                alignment: Alignment.topCenter,
-                children: [
-                  Container(
-                    width: 4,
-                    height: trackHeight,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.onSurface
-                          .withValues(alpha: .12),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                  Positioned(
-                    top: progress * travel,
-                    child: Tooltip(
-                      message: 'Pagina ${currentPage + 1} / $pageCount',
-                      child: Container(
-                        width: 8,
-                        height: thumbHeight,
+              child: Builder(
+                builder: (context) {
+                  final palette = BotanicalPalette.of(context);
+                  return Stack(
+                    alignment: Alignment.topCenter,
+                    children: [
+                      Container(
+                        width: 3,
+                        height: trackHeight,
                         decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primary,
+                          color: palette.accent.withValues(
+                            alpha: palette.isDark ? 0.24 : 0.18,
+                          ),
                           borderRadius: BorderRadius.circular(4),
                         ),
                       ),
-                    ),
-                  ),
-                ],
+                      Positioned(
+                        top: progress * travel,
+                        child: Tooltip(
+                          message: 'Pagina ${currentPage + 1} / $pageCount',
+                          child: Container(
+                            width: 7,
+                            height: thumbHeight,
+                            decoration: BoxDecoration(
+                              color: palette.accent.withValues(
+                                alpha: palette.isDark ? 0.85 : 0.78,
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: palette.surfaceRaised.withValues(
+                                  alpha: 0.55,
+                                ),
+                                width: 0.7,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),

@@ -1,17 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:xournalpp/controllers/canvas_controller.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 Future<void> showLayersPanel(
   BuildContext context,
   CanvasController controller,
-) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  builder: (_) => SizedBox(
-    height: MediaQuery.sizeOf(context).height * .65,
-    child: LayersPanel(controller: controller),
-  ),
-);
+) {
+  final palette = BotanicalPalette.of(context);
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: palette.surface,
+    builder: (_) => Theme(
+      data: palette.toThemeData(),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .65,
+        child: LayersPanel(controller: controller),
+      ),
+    ),
+  );
+}
 
 class LayersPanel extends StatelessWidget {
   final CanvasController controller;
@@ -25,35 +33,55 @@ class LayersPanel extends StatelessWidget {
         controller.file!.pages!.length - 1,
       );
       final layers = controller.file!.pages![page].layers!;
+      final palette = BotanicalPalette.of(context);
       return SafeArea(
         child: SizedBox(
           child: Column(
             children: [
               ListTile(
-                title: Text('Livelli · pagina ${page + 1}'),
-                subtitle: const Text(
+                title: Text(
+                  'Livelli · pagina ${page + 1}',
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
                   'Il livello in cima copre quelli sottostanti.',
+                  style: TextStyle(color: palette.inkMuted),
                 ),
                 trailing: IconButton(
                   tooltip: 'Aggiungi livello',
-                  icon: const Icon(Icons.add),
+                  icon: Icon(Icons.add, color: palette.accent),
                   onPressed: () => controller.addLayer(page),
                 ),
               ),
+              Divider(height: 1, thickness: 1, color: palette.divider),
               Expanded(
                 child: ListView.builder(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
                   itemCount: layers.length,
                   itemBuilder: (context, row) {
                     final index = layers.length - 1 - row;
                     final layer = layers[index];
+                    final bool isSelected =
+                        controller.activeLayerIndex(page) == index;
                     return ListTile(
-                      selected: controller.activeLayerIndex(page) == index,
+                      selected: isSelected,
+                      selectedColor: palette.accent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       leading: IconButton(
                         tooltip: layer.visible ? 'Nascondi' : 'Mostra',
                         icon: Icon(
                           layer.visible
                               ? Icons.visibility_outlined
                               : Icons.visibility_off_outlined,
+                          color: isSelected ? palette.accent : palette.inkMuted,
                         ),
                         onPressed: () => controller.updateLayer(
                           page,
@@ -67,16 +95,22 @@ class LayersPanel extends StatelessWidget {
                           layer.name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 14),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: isSelected
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                            color: palette.ink,
+                          ),
                         ),
                       ),
-                      selectedTileColor: Theme.of(context).colorScheme.primary
-                          .withValues(alpha: .08),
+                      selectedTileColor: palette.chipSelectedBg,
                       onTap: () => controller.selectLayer(page, index),
                       subtitle: Text(
                         layer.locked
                             ? 'Bloccato'
                             : '${layer.content?.length ?? 0} elementi',
+                        style: TextStyle(color: palette.inkMuted),
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,

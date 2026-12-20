@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:xournalpp/widgets/bounded_image.dart';
 
@@ -397,29 +398,41 @@ class _DotPainter extends CustomPainter {
   _DotPainter({this.color});
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.grey[500]!.withOpacity(.3)
-      ..strokeWidth = 1;
     // 1 because no line at the top
     final clip = _paperClip(canvas, size);
+    if (clip.isEmpty) return;
     final spacing = _paperSpacing(clip, XppPageSize.pt2mm(5));
-    for (
-      int i = math.max(1, (clip.top / spacing).floor());
-      i < clip.bottom / spacing;
-      i++
-    ) {
+    final firstRow = math.max(1, (clip.top / spacing).floor());
+    final firstCol = math.max(1, (clip.left / spacing).floor());
+    final lastRow = (clip.bottom / spacing).ceil();
+    final lastCol = (clip.right / spacing).ceil();
+    if (firstRow >= lastRow || firstCol >= lastCol) return;
+    final paint = Paint()
+      ..color = Colors.grey[500]!.withOpacity(.3)
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = XppPageSize.pt2mm(.5).toDouble() * 2;
+    const maxPointsPerBatch = 4096;
+    final batch = Float32List(maxPointsPerBatch * 2);
+    var count = 0;
+    for (int i = firstRow; i < lastRow; i++) {
+      final y = i * spacing;
       // 1 because no line at the beginning
-      for (
-        int j = math.max(1, (clip.left / spacing).floor());
-        j < clip.right / spacing;
-        j++
-      ) {
-        canvas.drawCircle(
-          Offset(j * spacing, i * spacing),
-          XppPageSize.pt2mm(.5).toDouble(),
-          paint,
-        );
+      for (int j = firstCol; j < lastCol; j++) {
+        batch[count * 2] = j * spacing;
+        batch[count * 2 + 1] = y;
+        count++;
+        if (count == maxPointsPerBatch) {
+          canvas.drawRawPoints(ui.PointMode.points, batch, paint);
+          count = 0;
+        }
       }
+    }
+    if (count > 0) {
+      canvas.drawRawPoints(
+        ui.PointMode.points,
+        Float32List.sublistView(batch, 0, count * 2),
+        paint,
+      );
     }
   }
 

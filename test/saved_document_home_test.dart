@@ -19,6 +19,7 @@ import 'package:xournalpp/src/XppFile.dart';
 import 'package:xournalpp/src/globals.dart';
 import 'package:xournalpp/src/recent_documents.dart';
 import 'package:xournalpp/widgets/document_library_card.dart';
+import 'package:xournalpp/widgets/section_notes_list.dart';
 import 'package:xournalpp/widgets/note_tag_picker.dart';
 
 import 'document_storage_test.dart' show TestDocumentsProvider;
@@ -120,8 +121,11 @@ void main() {
       await tester.pumpWidget(
         RepaintBoundary(key: key, child: const XournalppMobile()),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home-all-notes')));
+      await tester.pumpAndSettle();
       final previews = find.descendant(
-        of: find.byType(DocumentLibraryCard),
+        of: find.byType(SectionNotesList),
         matching: find.byType(BoundedImage),
       );
       await waitFor(tester, previews);
@@ -135,7 +139,7 @@ void main() {
       );
       await tester.tap(find.byIcon(Icons.arrow_back_outlined));
       await waitFor(tester, find.byType(OpenPage));
-      await tester.tap(find.text('Nuovo Appunto'));
+      await tester.tap(find.text('Nuova nota'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Appunto appena salvato');
       await tester.tap(find.text('Crea tag'));
@@ -165,6 +169,9 @@ void main() {
       await tester.pumpWidget(
         RepaintBoundary(key: key, child: const XournalppMobile()),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home-all-notes')));
+      await tester.pumpAndSettle();
       await waitFor(tester, find.text('Appunto appena salvato'));
       expect(previews, findsNWidgets(2));
       expect(find.byType(ErrorWidget), findsNothing);
@@ -174,13 +181,13 @@ void main() {
       await waitFor(
         tester,
         find.descendant(
-          of: find.byType(DocumentLibraryCard),
+          of: find.byType(SectionNotesList),
           matching: find.byType(RawImage),
         ),
         count: previews.evaluate().length,
       );
       final renderedPreviews = find.descendant(
-        of: find.byType(DocumentLibraryCard),
+        of: find.byType(SectionNotesList),
         matching: find.byType(RawImage),
       );
       expect(renderedPreviews, findsNWidgets(2));
@@ -215,13 +222,15 @@ void main() {
         frame.image.dispose();
         codec.dispose();
       });
-      await tester.ensureVisible(find.widgetWithText(FilterChip, 'Università'));
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilterChip, 'Università'));
+      await tester.tap(find.byKey(const ValueKey('vine-leaf-Università')));
       await tester.pumpAndSettle();
-      expect(find.byType(DocumentLibraryCard), findsOneWidget);
+      expect(find.byType(SectionNotesList), findsOneWidget);
       expect(find.text('Appunto precedente'), findsNothing);
-      await tester.tap(find.byTooltip('Cambia tag'));
+      await tester.longPress(find.text('Appunto appena salvato'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cambia tag'));
       await tester.pumpAndSettle();
       await tester.tap(find.byType(DropdownButtonFormField<String>));
       await tester.pumpAndSettle();
@@ -239,14 +248,19 @@ void main() {
       await tester.pumpWidget(
         RepaintBoundary(key: key, child: const XournalppMobile()),
       );
-      await waitFor(tester, find.text('Appunto appena salvato'));
-      await tester.tap(find.widgetWithText(FilterChip, 'Scuola'));
       await tester.pumpAndSettle();
-      expect(find.byType(DocumentLibraryCard), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('home-all-notes')));
+      await tester.pumpAndSettle();
+      await waitFor(tester, find.text('Appunto appena salvato'));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('vine-leaf-Scuola')));
+      await tester.pumpAndSettle();
+      expect(find.byType(SectionNotesList), findsOneWidget);
       await waitFor(
         tester,
         find.descendant(
-          of: find.byType(DocumentLibraryCard),
+          of: find.byType(SectionNotesList),
           matching: find.byType(RawImage),
         ),
         count: previews.evaluate().length,

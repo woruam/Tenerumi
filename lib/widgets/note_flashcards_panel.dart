@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'bounded_image.dart';
+import 'app_snack_bar.dart';
 
 import 'package:provider/provider.dart';
 import 'package:xournalpp/controllers/canvas_controller.dart';
@@ -117,8 +118,11 @@ Future<void> captureFlashcardSelection(
     }
   } catch (error) {
     if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('$error')));
+      showAppSnackBar(
+        context,
+        content: Text('$error'),
+        isError: true,
+      );
     }
   } finally {
     ctrl.capturingFlashcard = false;
@@ -286,8 +290,11 @@ class _FlashcardSet extends StatelessWidget {
       ).exportToStorage();
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
+        showAppSnackBar(
+          context,
+          content: Text('$error'),
+          isError: true,
+        );
       }
     }
   }

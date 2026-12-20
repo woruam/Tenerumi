@@ -1,6 +1,5 @@
-import 'package:xournalpp/src/app_appearance.dart';
-
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +7,62 @@ import 'package:transparent_image/transparent_image.dart';
 import 'package:xournalpp/src/library_metadata.dart';
 
 import 'bounded_image.dart';
+
+/// Tiny bounded in-memory LRU cache mapping base64 preview strings to their
+/// decoded [Uint8List] so list rows and the opening overlay share the exact
+/// same buffer instance and hit [DecodedImageCache.shared] immediately with
+/// zero extra base64 decoding, disk I/O, or persistent cache overhead.
+class _DecodedPreviewBytesCache {
+  static const int _maxEntries = 48;
+  static const int _maxBytes = 4 * 1024 * 1024;
+  static final Map<String, Uint8List> _entries = <String, Uint8List>{};
+  static int _totalBytes = 0;
+
+  static Uint8List? decode(String? encoded) {
+    if (encoded == null || encoded.isEmpty || encoded.length > 512 * 1024) {
+      return null;
+    }
+    final cached = _entries.remove(encoded);
+    if (cached != null) {
+      _entries[encoded] = cached;
+      return cached;
+    }
+    try {
+      final bytes = base64Decode(encoded);
+      if (bytes.isEmpty || listEquals(bytes, kTransparentImage)) {
+        return null;
+      }
+      if (bytes.length <= _maxBytes) {
+        while (_entries.isNotEmpty &&
+            (_entries.length >= _maxEntries ||
+                _totalBytes + bytes.length > _maxBytes)) {
+          final oldestKey = _entries.keys.first;
+          final removed = _entries.remove(oldestKey);
+          if (removed != null) _totalBytes -= removed.length;
+        }
+        _entries[encoded] = bytes;
+        _totalBytes += bytes.length;
+      }
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Clears nothing unless needed by tests; decodes [encoded] using the shared
+/// bounded in-memory preview byte cache so widgets can reuse decoded buffers.
+@visibleForTesting
+Uint8List? debugDecodeSharedPreviewBytes(String? encoded) =>
+    _DecodedPreviewBytesCache.decode(encoded);
+
+String? documentShortDateLabel(Object? value) {
+  final date = value is String ? DateTime.tryParse(value)?.toLocal() : null;
+  if (date == null) return null;
+  String twoDigits(int number) => number.toString().padLeft(2, '0');
+  return '${twoDigits(date.day)}/${twoDigits(date.month)}/'
+      '${date.year.toString().padLeft(4, '0')}';
+}
 
 String documentModifiedLabel(Object? value) {
   final date = value is String ? DateTime.tryParse(value)?.toLocal() : null;
@@ -23,10 +78,18 @@ String documentModifiedLabel(Object? value) {
 class DocumentPreviewImage extends StatefulWidget {
   final String? encoded;
   final IconData fallbackIcon;
+  final Widget? fallback;
+  final BoxFit fit;
+  final FilterQuality filterQuality;
+  final Widget Function(BuildContext context, ui.Image image)? imageBuilder;
   const DocumentPreviewImage({
     super.key,
     this.encoded,
     required this.fallbackIcon,
+    this.fallback,
+    this.fit = BoxFit.contain,
+    this.filterQuality = FilterQuality.medium,
+    this.imageBuilder,
   });
   @override
   State<DocumentPreviewImage> createState() => _DocumentPreviewImageState();
@@ -35,16 +98,7 @@ class DocumentPreviewImage extends StatefulWidget {
 class _DocumentPreviewImageState extends State<DocumentPreviewImage> {
   Uint8List? _bytes;
   void _decode() {
-    try {
-      if ((widget.encoded?.length ?? 0) > 512 * 1024)
-        throw const FormatException('Anteprima troppo grande');
-      final bytes = base64Decode(widget.encoded ?? '');
-      _bytes = bytes.isEmpty || listEquals(bytes, kTransparentImage)
-          ? null
-          : bytes;
-    } catch (_) {
-      _bytes = null;
-    }
+    _bytes = _DecodedPreviewBytesCache.decode(widget.encoded);
   }
 
   @override
@@ -59,15 +113,23 @@ class _DocumentPreviewImageState extends State<DocumentPreviewImage> {
     if (oldWidget.encoded != widget.encoded) _decode();
   }
 
-  Widget _fallback() => Icon(
-    widget.fallbackIcon,
-    size: 48,
-    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .3),
-  );
+  Widget _fallback() =>
+      widget.fallback ??
+      Icon(
+        widget.fallbackIcon,
+        size: 48,
+        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .3),
+      );
   @override
   Widget build(BuildContext context) => _bytes == null
       ? _fallback()
-      : BoundedImage(_bytes!, fit: BoxFit.contain, fallback: _fallback());
+      : BoundedImage(
+          _bytes!,
+          fit: widget.fit,
+          filterQuality: widget.filterQuality,
+          imageBuilder: widget.imageBuilder,
+          fallback: _fallback(),
+        );
 }
 
 class DocumentLibraryCard extends StatefulWidget {
@@ -151,10 +213,10 @@ class _DocumentLibraryCardState extends State<DocumentLibraryCard> {
 
     return Card(
       clipBehavior: Clip.antiAlias,
-      color: AppAppearance.panel,
+      color: cs.surfaceContainerLow,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: AppAppearance.border, width: 1),
+        side: BorderSide(color: cs.outlineVariant, width: 1),
       ),
       elevation: 0,
       child: InkWell(
@@ -166,7 +228,7 @@ class _DocumentLibraryCardState extends State<DocumentLibraryCard> {
           children: [
             Expanded(
               child: Container(
-                color: AppAppearance.raised,
+                color: cs.surfaceContainerHigh,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -185,14 +247,15 @@ class _DocumentLibraryCardState extends State<DocumentLibraryCard> {
                         child: IconButton.filledTonal(
                           tooltip: 'Cambia tag',
                           style: IconButton.styleFrom(
-                            backgroundColor:
-                                AppAppearance.panel.withValues(alpha: 0.88),
+                            backgroundColor: cs.surfaceContainerLow.withValues(
+                              alpha: 0.9,
+                            ),
                             foregroundColor: cs.onSurfaceVariant,
                             minimumSize: const Size(30, 30),
                             padding: const EdgeInsets.all(5),
-                            shape: const CircleBorder(
+                            shape: CircleBorder(
                               side: BorderSide(
-                                color: AppAppearance.border,
+                                color: cs.outlineVariant,
                                 width: 0.8,
                               ),
                             ),

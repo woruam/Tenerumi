@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 import 'ZoomableWidget.dart';
 
@@ -194,10 +195,10 @@ class _DragDividerState extends State<_DragDivider>
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final palette = BotanicalPalette.of(context);
     final Color handleColor = _active
-        ? cs.primary
-        : Colors.grey.withOpacity(0.45);
+        ? palette.accent
+        : palette.stemMid.withValues(alpha: palette.isDark ? 0.70 : 0.75);
 
     return MouseRegion(
       cursor: widget.horizontal
@@ -249,11 +250,28 @@ class _DragDividerState extends State<_DragDivider>
           child: Container(
             width: widget.horizontal ? widget.thickness : double.infinity,
             height: widget.horizontal ? double.infinity : widget.thickness,
-            color: Colors.black,
+            color: Colors.transparent,
             alignment: Alignment.center,
-            child: _DotMatrixHandle(
-              horizontal: widget.horizontal,
-              color: handleColor,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: Align(
+                    alignment: Alignment.center,
+                    child: Container(
+                      width: widget.horizontal ? 1 : double.infinity,
+                      height: widget.horizontal ? double.infinity : 1,
+                      color: _active
+                          ? palette.accent.withValues(alpha: 0.45)
+                          : palette.divider,
+                    ),
+                  ),
+                ),
+                _DotMatrixHandle(
+                  horizontal: widget.horizontal,
+                  color: handleColor,
+                ),
+              ],
             ),
           ),
         ),

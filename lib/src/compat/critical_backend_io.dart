@@ -10,6 +10,109 @@ import 'package:crypto/crypto.dart';
 
 import 'internal_storage_io.dart' as storage;
 
+class _CachedCommit {
+  _CachedCommit({
+    required this.rootPath,
+    required this.filePath,
+    required this.size,
+    required this.modifiedMicros,
+    required this.state,
+  });
+  final String rootPath;
+  final String filePath;
+  final int size;
+  final int modifiedMicros;
+  final Map<String, dynamic> state;
+}
+
+class _CachedRecovery {
+  _CachedRecovery({
+    required this.size,
+    required this.modifiedMicros,
+    required this.entry,
+  });
+  final int size;
+  final int modifiedMicros;
+  final Map<String, dynamic> entry;
+}
+
+const _maxCachedRecoveries = 32;
+const _maxCachedRecoveryBytes = 2 * 1024 * 1024;
+
+_CachedCommit? _cachedCommit;
+final _cachedRecoveries = <String, _CachedRecovery>{};
+int _cachedRecoveryBytes = 0;
+
+int get debugCachedRecoveryCount => _cachedRecoveries.length;
+int get debugCachedRecoveryBytes => _cachedRecoveryBytes;
+
+void _removeCachedRecovery(String path) {
+  final removed = _cachedRecoveries.remove(path);
+  if (removed != null) {
+    _cachedRecoveryBytes -= removed.size;
+  }
+}
+
+void _cacheRecovery(String path, _CachedRecovery record) {
+  _removeCachedRecovery(path);
+  if (record.size < 0 || record.size > _maxCachedRecoveryBytes) return;
+  while (_cachedRecoveries.isNotEmpty &&
+      (_cachedRecoveries.length >= _maxCachedRecoveries ||
+          _cachedRecoveryBytes + record.size > _maxCachedRecoveryBytes)) {
+    final oldestKey = _cachedRecoveries.keys.first;
+    _removeCachedRecovery(oldestKey);
+  }
+  _cachedRecoveries[path] = record;
+  _cachedRecoveryBytes += record.size;
+}
+
+void clearCaches() {
+  _cachedCommit = null;
+  _cachedRecoveries.clear();
+  _cachedRecoveryBytes = 0;
+  _usage.clear();
+}
+
+Future<DateTime?> readGcTimestamp() async {
+  try {
+    final file = File('${(await _root()).path}/gc.stamp');
+    if (!await file.exists()) return null;
+    final millis = int.tryParse((await file.readAsString()).trim());
+    if (millis == null || millis <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(millis);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> writeGcTimestamp(DateTime timestamp) async {
+  final path = '${(await _root()).path}/gc.stamp';
+  await storage.writeFile(
+    path,
+    Uint8List.fromList(utf8.encode('${timestamp.millisecondsSinceEpoch}')),
+  );
+}
+
+dynamic _cloneJsonValue(dynamic value) {
+  if (value is Map) {
+    final copy = <String, dynamic>{};
+    value.forEach((k, v) {
+      copy[k as String] = _cloneJsonValue(v);
+    });
+    return copy;
+  }
+  if (value is List) {
+    return List<dynamic>.generate(
+      value.length,
+      (i) => _cloneJsonValue(value[i]),
+    );
+  }
+  return value;
+}
+
+Map<String, dynamic> _cloneMap(Map<String, dynamic> value) =>
+    _cloneJsonValue(value) as Map<String, dynamic>;
+
 Future<Directory> _root() async {
   final root = Directory(await storage.resolve('state-v2'));
   await root.create(recursive: true);
@@ -31,8 +134,20 @@ Future<Map<String, dynamic>> readState() async {
       .cast<File>()
       .toList();
   files.sort((a, b) => b.path.compareTo(a.path));
-  for (final file in files) {
+  for (var i = 0; i < files.length; i++) {
+    final file = files[i];
+    final cached = _cachedCommit;
+    final stat = i == 0 && cached != null ? await file.stat() : null;
+    if (stat != null &&
+        cached != null &&
+        cached.rootPath == root.path &&
+        cached.filePath == file.path &&
+        cached.size == stat.size &&
+        cached.modifiedMicros == stat.modified.microsecondsSinceEpoch) {
+      return _cloneMap(cached.state);
+    }
     try {
+      final fileStat = stat ?? await file.stat();
       final envelope = _decodeEnvelope(
         utf8.decode(
           await storage.readFile(file.path, maxBytes: 24 * 1024 * 1024),
@@ -43,8 +158,17 @@ Future<Map<String, dynamic>> readState() async {
           sha256.convert(utf8.encode(payload)).toString() != envelope['sha256'])
         throw const FormatException('Commit incompleto');
       validateDocumentJsonText(payload);
-      return Map<String, dynamic>.from(jsonDecode(payload) as Map);
+      final state = Map<String, dynamic>.from(jsonDecode(payload) as Map);
+      _cachedCommit = _CachedCommit(
+        rootPath: root.path,
+        filePath: file.path,
+        size: fileStat.size,
+        modifiedMicros: fileStat.modified.microsecondsSinceEpoch,
+        state: _cloneMap(state),
+      );
+      return state;
     } catch (_) {
+      if (_cachedCommit?.filePath == file.path) _cachedCommit = null;
       // Keep evidence and fall back to the preceding complete generation.
       await file.rename('${file.path}.quarantine');
       warnings.add(
@@ -52,16 +176,18 @@ Future<Map<String, dynamic>> readState() async {
       );
     }
   }
+  _cachedCommit = null;
   return {};
 }
 
 Future<void> writeState(Map<String, dynamic> state) async {
   final root = await _root();
   final payload = jsonEncode(state);
+  final payloadBytes = utf8.encode(payload);
   final encoded = utf8.encode(
     jsonEncode({
       'schema': 2,
-      'sha256': sha256.convert(utf8.encode(payload)).toString(),
+      'sha256': sha256.convert(payloadBytes).toString(),
       'payload': payload,
     }),
   );
@@ -70,6 +196,7 @@ Future<void> writeState(Map<String, dynamic> state) async {
   final existing = await root
       .list()
       .where((e) => e is File && e.path.endsWith('.commit'))
+      .cast<File>()
       .toList();
   var generation = 0;
   for (final e in existing) {
@@ -78,16 +205,20 @@ Future<void> writeState(Map<String, dynamic> state) async {
   }
   final path =
       '${root.path}/${(generation + 1).toString().padLeft(20, '0')}-${Random.secure().nextInt(1 << 32)}.commit';
-  await storage.writeFile(path, Uint8List.fromList(encoded));
+  final bytes = Uint8List.fromList(encoded);
+  await storage.writeFile(path, bytes);
+  final writtenStat = await File(path).stat();
+  _cachedCommit = _CachedCommit(
+    rootPath: root.path,
+    filePath: path,
+    size: writtenStat.size,
+    modifiedMicros: writtenStat.modified.microsecondsSinceEpoch,
+    state: _cloneMap(state),
+  );
   // No file referenced by an earlier committed generation is deleted here.
   // Compact metadata only: retain the two prior complete commits as fallback.
-  final files = await root
-      .list()
-      .where((e) => e is File && e.path.endsWith('.commit'))
-      .cast<File>()
-      .toList();
-  files.sort((a, b) => b.path.compareTo(a.path));
-  for (final file in files.skip(3)) {
+  existing.sort((a, b) => b.path.compareTo(a.path));
+  for (final file in existing.skip(2)) {
     try {
       await file.delete();
     } catch (_) {}
@@ -183,8 +314,9 @@ Future<Uint8List> getBlob(String key) async {
 Future<void> stageRecovery(Map<String, dynamic> entry) async {
   final root = await _root();
   final payload = jsonEncode(entry);
+  final path = '${root.path}/${_unique()}.recovery';
   await storage.writeFile(
-    '${root.path}/${_unique()}.recovery',
+    path,
     Uint8List.fromList(
       utf8.encode(
         jsonEncode({
@@ -194,13 +326,35 @@ Future<void> stageRecovery(Map<String, dynamic> entry) async {
       ),
     ),
   );
+  final stat = await File(path).stat();
+  _cacheRecovery(
+    path,
+    _CachedRecovery(
+      size: stat.size,
+      modifiedMicros: stat.modified.microsecondsSinceEpoch,
+      entry: _cloneMap(entry),
+    ),
+  );
 }
 
 Future<List<Map<String, dynamic>>> stagedRecoveries() async {
   final root = await _root();
   final entries = <Map<String, dynamic>>[];
+  final seen = <String>{};
   await for (final file in root.list()) {
     if (file is! File || !file.path.endsWith('.recovery')) continue;
+    seen.add(file.path);
+    final stat = await file.stat();
+    final cached = _cachedRecoveries[file.path];
+    if (cached != null &&
+        cached.size == stat.size &&
+        cached.modifiedMicros == stat.modified.microsecondsSinceEpoch) {
+      // Promote to most-recently-used.
+      _cachedRecoveries.remove(file.path);
+      _cachedRecoveries[file.path] = cached;
+      entries.add(_cloneMap(cached.entry));
+      continue;
+    }
     try {
       final v = _decodeEnvelope(
         utf8.decode(await storage.readFile(file.path, maxBytes: 1024 * 1024)),
@@ -208,10 +362,32 @@ Future<List<Map<String, dynamic>>> stagedRecoveries() async {
       final raw = v['payload'] as String;
       if (sha256.convert(utf8.encode(raw)).toString() != v['sha256'])
         throw const FormatException('Manifesto corrotto');
-      entries.add(Map<String, dynamic>.from(jsonDecode(raw) as Map));
+      final entry = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      _cacheRecovery(
+        file.path,
+        _CachedRecovery(
+          size: stat.size,
+          modifiedMicros: stat.modified.microsecondsSinceEpoch,
+          entry: _cloneMap(entry),
+        ),
+      );
+      entries.add(entry);
     } catch (_) {
+      _removeCachedRecovery(file.path);
       await file.rename('${file.path}.quarantine');
     }
+  }
+  final prefix = '${root.path}${Platform.pathSeparator}';
+  final prefixSlash = '${root.path}/';
+  final stale = _cachedRecoveries.keys
+      .where(
+        (path) =>
+            !seen.contains(path) &&
+            (path.startsWith(prefix) || path.startsWith(prefixSlash)),
+      )
+      .toList();
+  for (final path in stale) {
+    _removeCachedRecovery(path);
   }
   return entries;
 }
@@ -250,7 +426,10 @@ Future<void> compact(
     } else if (name.endsWith('.recovery')) {
       final envelope = _decodeEnvelope(await file.readAsString());
       final entry = jsonDecode(envelope['payload'] as String) as Map;
-      if (!tokens.contains(entry['token'])) await file.delete();
+      if (!tokens.contains(entry['token'])) {
+        _removeCachedRecovery(file.path);
+        await file.delete();
+      }
     }
   }
 }

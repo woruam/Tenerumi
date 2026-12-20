@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
+import 'responsive_hash.dart';
+
 import 'compat/pdf_staging_stub.dart'
     if (dart.library.io) 'compat/pdf_staging_io.dart'
     as stage;
@@ -118,7 +120,10 @@ Future<PreparedPdf> prepareNotesPdf(
   }
   final title = document.title;
   final exportPages = <Map<String, Object>>[];
-  final root = stage.diskPdfStaging ? await stage.createPdfStaging() : null;
+  final stagingSession = stage.diskPdfStaging
+      ? await stage.createPdfStagingSession()
+      : null;
+  final root = stagingSession?.root;
   var workingBytes = 0;
   final imageHashes = <String>{};
   final preparedImages = <Uint8List, Future<Uint8List>>{};
@@ -273,20 +278,35 @@ Future<PreparedPdf> prepareNotesPdf(
             }
           } else if (content is XppStroke) {
             await flush();
+            final points = content.points ?? const <XppStrokePoint>[];
+            final pressureSensitive =
+                content.tool == XppStrokeTool.PEN && !content.widthIsDiameter;
+            final inkData = Float64List(points.length * 3);
+            for (var i = 0; i < points.length; i++) {
+              final p = points[i];
+              final base = i * 3;
+              inkData[base] = p.x!;
+              inkData[base + 1] = p.y!;
+              inkData[base + 2] = inkRadius(
+                p.width,
+                pressureSensitive: pressureSensitive,
+              );
+            }
+            final validCuts = content.erasures
+                .where((cut) => cut.isValid)
+                .toList(growable: false);
+            final cutsData = Float64List(validCuts.length * 5);
+            for (var i = 0; i < validCuts.length; i++) {
+              final cut = validCuts[i];
+              final base = i * 5;
+              cutsData[base] = cut.start.dx;
+              cutsData[base + 1] = cut.start.dy;
+              cutsData[base + 2] = cut.end.dx;
+              cutsData[base + 3] = cut.end.dy;
+              cutsData[base + 4] = cut.radius;
+            }
             parts.add({
-              'ink': [
-                for (final p in content.points ?? <XppStrokePoint>[])
-                  [
-                    p.x!,
-                    p.y!,
-                    inkRadius(
-                      p.width,
-                      pressureSensitive:
-                          content.tool == XppStrokeTool.PEN &&
-                          !content.widthIsDiameter,
-                    ),
-                  ],
-              ],
+              'ink': inkData,
               'shape': content.isShape,
               'smooth': content.smooth,
               'lineWidth': (content.points?.firstOrNull?.width ?? 2.5).clamp(
@@ -303,16 +323,7 @@ Future<PreparedPdf> prepareNotesPdf(
                   : content.tool == XppStrokeTool.ERASER
                   ? 1.0
                   : (content.color ?? Colors.black).a,
-              'cuts': [
-                for (final cut in content.erasures.where((cut) => cut.isValid))
-                  [
-                    cut.start.dx,
-                    cut.start.dy,
-                    cut.end.dx,
-                    cut.end.dy,
-                    cut.radius,
-                  ],
-              ],
+              'cuts': cutsData,
             });
           } else if (content != null) {
             pending.add(content);
@@ -324,10 +335,20 @@ Future<PreparedPdf> prepareNotesPdf(
       for (final part in parts) {
         if (part['png'] is Uint8List) {
           final bytes = part['png'] as Uint8List;
-          final hash = sha256.convert(bytes).toString();
+          final hash =
+              part['imageKey'] as String? ??
+              (bytes.length > 1024 * 1024
+                  ? await responsiveHash(bytes)
+                  : sha256.convert(bytes).toString());
+          part['imageKey'] = hash;
           if (imageHashes.add(hash)) workingBytes += bytes.length;
         }
-        if (part['ink'] is List) pageBytes += (part['ink'] as List).length * 48;
+        final ink = part['ink'];
+        if (ink is Float64List) {
+          pageBytes += (ink.length ~/ 3) * 48;
+        } else if (ink is List) {
+          pageBytes += ink.length * 48;
+        }
         if (part['textLines'] is List) pageBytes += part.toString().length * 2;
       }
       workingBytes += pageBytes;
@@ -339,7 +360,14 @@ Future<PreparedPdf> prepareNotesPdf(
         'height': size.height,
       };
       exportPages.add(
-        root == null ? record : await stage.stagePdfPage(root, index, record),
+        root == null
+            ? record
+            : await stage.stagePdfPage(
+                root,
+                index,
+                record,
+                session: stagingSession,
+              ),
       );
       // Release this page's GPU resources before starting the next page.
       await Future<void>.delayed(Duration.zero);
@@ -681,91 +709,136 @@ Rect? _exportContentBounds(XppContent content, Size pageSize) {
   }
 }
 
-// Uses the same circles and tapered quadrilaterals as InkGeometry. A single
-// nonzero fill per stroke prevents dark seams at highlighter intersections.
+// Uses the same circles and tapered quadrilaterals as InkGeometry. Uniform-width
+// freehand strokes map directly to a single round-capped/round-joined PDF
+// stroke (exact union of circles + constant-width quads, without seams at
+// highlighter intersections). Variable-pressure strokes use a single nonzero
+// fill so intersections never darken.
 void _paintPdfInk(
   PdfGraphics canvas,
   Map<String, Object> part,
   double width,
   double height,
 ) {
-  final samples = part['ink'] as List<List<double>>;
-  if (samples.isEmpty) return;
-  void polygon(List<List<double>> vertices) {
-    canvas.moveTo(vertices.first[0], height - vertices.first[1]);
-    for (final p in vertices.skip(1)) {
-      canvas.lineTo(p[0], height - p[1]);
+  final rawInk = part['ink'];
+  final Float64List samples;
+  if (rawInk is Float64List) {
+    samples = rawInk;
+  } else {
+    final list = rawInk as List<List<double>>;
+    samples = Float64List(list.length * 3);
+    for (var i = 0; i < list.length; i++) {
+      final p = list[i];
+      final base = i * 3;
+      samples[base] = p[0];
+      samples[base + 1] = p[1];
+      samples[base + 2] = p[2];
     }
+  }
+  final sampleCount = samples.length ~/ 3;
+  if (sampleCount == 0) return;
+
+  void drawQuad(
+    double ax,
+    double ay,
+    double ar,
+    double bx,
+    double by,
+    double br,
+  ) {
+    final dx = bx - ax, dy = by - ay;
+    final distance = math.sqrt(dx * dx + dy * dy);
+    if (distance == 0) return;
+    final nx = -dy / distance, ny = dx / distance;
+    canvas.moveTo(ax - nx * ar, height - (ay - ny * ar));
+    canvas.lineTo(bx - nx * br, height - (by - ny * br));
+    canvas.lineTo(bx + nx * br, height - (by + ny * br));
+    canvas.lineTo(ax + nx * ar, height - (ay + ny * ar));
     canvas.closePath();
   }
 
-  List<List<double>> quad(List<double> a, List<double> b) {
-    final dx = b[0] - a[0], dy = b[1] - a[1];
-    final distance = math.sqrt(dx * dx + dy * dy);
-    final nx = -dy / distance, ny = dx / distance;
-    return [
-      [a[0] - nx * a[2], a[1] - ny * a[2]],
-      [b[0] - nx * b[2], b[1] - ny * b[2]],
-      [b[0] + nx * b[2], b[1] + ny * b[2]],
-      [a[0] + nx * a[2], a[1] + ny * a[2]],
-    ];
+  final rawCuts = part['cuts'];
+  final Float64List cuts;
+  if (rawCuts is Float64List) {
+    cuts = rawCuts;
+  } else {
+    final list = rawCuts as List<List<double>>;
+    cuts = Float64List(list.length * 5);
+    for (var i = 0; i < list.length; i++) {
+      final c = list[i];
+      final base = i * 5;
+      cuts[base] = c[0];
+      cuts[base + 1] = c[1];
+      cuts[base + 2] = c[2];
+      cuts[base + 3] = c[3];
+      cuts[base + 4] = c[4];
+    }
   }
+  final cutCount = cuts.length ~/ 5;
 
   canvas.saveContext();
   // Intersect complements of each primitive: overlapping cuts subtract their
   // union, rather than producing the holes of a single even-odd mask.
-  for (final cut in part['cuts'] as List<List<double>>) {
-    final a = [cut[0], cut[1], cut[4]], b = [cut[2], cut[3], cut[4]];
-    for (final p in [a, b]) {
+  for (var i = 0; i < cutCount; i++) {
+    final base = i * 5;
+    final ax = cuts[base], ay = cuts[base + 1];
+    final bx = cuts[base + 2], by = cuts[base + 3];
+    final r = cuts[base + 4];
+    canvas.drawRect(0, 0, width, height);
+    canvas.drawEllipse(ax, height - ay, r, r);
+    canvas.clipPath(evenOdd: true);
+    canvas.drawRect(0, 0, width, height);
+    canvas.drawEllipse(bx, height - by, r, r);
+    canvas.clipPath(evenOdd: true);
+    if (ax != bx || ay != by) {
       canvas.drawRect(0, 0, width, height);
-      canvas.drawEllipse(p[0], height - p[1], p[2], p[2]);
-      canvas.clipPath(evenOdd: true);
-    }
-    if (a[0] != b[0] || a[1] != b[1]) {
-      canvas.drawRect(0, 0, width, height);
-      polygon(quad(a, b));
+      drawQuad(ax, ay, r, bx, by, r);
       canvas.clipPath(evenOdd: true);
     }
   }
-  canvas.setFillColor(PdfColor.fromInt(part['color'] as int));
+  final pdfColor = PdfColor.fromInt(part['color'] as int);
+  canvas.setFillColor(pdfColor);
   canvas.setGraphicState(PdfGraphicState(opacity: part['opacity'] as double));
   if (part['shape'] == true) {
+    final lastBase = (sampleCount - 1) * 3;
     final closed =
-        (samples.first[0] - samples.last[0]).abs() +
-            (samples.first[1] - samples.last[1]).abs() <
+        (samples[0] - samples[lastBase]).abs() +
+            (samples[1] - samples[lastBase + 1]).abs() <
         1;
-    final points =
+    final pointCount =
         closed &&
-            samples.length > 1 &&
+            sampleCount > 1 &&
             math.sqrt(
-                  math.pow(samples.first[0] - samples.last[0], 2) +
-                      math.pow(samples.first[1] - samples.last[1], 2),
+                  math.pow(samples[0] - samples[lastBase], 2) +
+                      math.pow(samples[1] - samples[lastBase + 1], 2),
                 ) <
                 1
-        ? samples.sublist(0, samples.length - 1)
-        : samples;
-    canvas.setStrokeColor(PdfColor.fromInt(part['color'] as int));
+        ? sampleCount - 1
+        : sampleCount;
+    canvas.setStrokeColor(pdfColor);
     canvas.setLineWidth(part['lineWidth'] as double);
     canvas.setLineCap(PdfLineCap.round);
     canvas.setLineJoin(PdfLineJoin.round);
-    canvas.moveTo(points.first[0], height - points.first[1]);
-    if (part['smooth'] == true && samples.length >= 4) {
-      List<double> at(int i) =>
-          points[closed ? i % points.length : i.clamp(0, points.length - 1)];
-      for (var i = 0; i < (closed ? points.length : points.length - 1); i++) {
-        final p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+    canvas.moveTo(samples[0], height - samples[1]);
+    if (part['smooth'] == true && sampleCount >= 4) {
+      int at(int i) =>
+          (closed ? i % pointCount : i.clamp(0, pointCount - 1)) * 3;
+      final segs = closed ? pointCount : pointCount - 1;
+      for (var i = 0; i < segs; i++) {
+        final i0 = at(i - 1), i1 = at(i), i2 = at(i + 1), i3 = at(i + 2);
         canvas.curveTo(
-          p1[0] + (p2[0] - p0[0]) / 6,
-          height - (p1[1] + (p2[1] - p0[1]) / 6),
-          p2[0] - (p3[0] - p1[0]) / 6,
-          height - (p2[1] - (p3[1] - p1[1]) / 6),
-          p2[0],
-          height - p2[1],
+          samples[i1] + (samples[i2] - samples[i0]) / 6,
+          height - (samples[i1 + 1] + (samples[i2 + 1] - samples[i0 + 1]) / 6),
+          samples[i2] - (samples[i3] - samples[i1]) / 6,
+          height - (samples[i2 + 1] - (samples[i3 + 1] - samples[i1 + 1]) / 6),
+          samples[i2],
+          height - samples[i2 + 1],
         );
       }
     } else {
-      for (final p in samples.skip(1)) {
-        canvas.lineTo(p[0], height - p[1]);
+      for (var i = 1; i < sampleCount; i++) {
+        final base = i * 3;
+        canvas.lineTo(samples[base], height - samples[base + 1]);
       }
     }
     if (closed) canvas.closePath();
@@ -773,15 +846,58 @@ void _paintPdfInk(
     canvas.restoreContext();
     return;
   }
-  List<double>? previous;
-  for (final p in samples) {
-    if (previous != null && (p[0] != previous[0] || p[1] != previous[1])) {
-      polygon(quad(previous, p));
+  final r0 = samples[2];
+  var uniformWidth = true;
+  var hasDistinctSegment = false;
+  final x0 = samples[0], y0 = samples[1];
+  for (var i = 1; i < sampleCount; i++) {
+    final base = i * 3;
+    if ((samples[base + 2] - r0).abs() > 1e-6) {
+      uniformWidth = false;
+      break;
+    }
+    if (!hasDistinctSegment &&
+        (samples[base] != x0 || samples[base + 1] != y0)) {
+      hasDistinctSegment = true;
+    }
+  }
+  if (uniformWidth) {
+    if (!hasDistinctSegment) {
+      canvas.drawEllipse(x0, height - y0, r0, r0, clockwise: false);
+      canvas.fillPath();
+    } else {
+      canvas.setStrokeColor(pdfColor);
+      canvas.setLineWidth(r0 * 2);
+      canvas.setLineCap(PdfLineCap.round);
+      canvas.setLineJoin(PdfLineJoin.round);
+      canvas.moveTo(x0, height - y0);
+      var lastX = x0, lastY = y0;
+      for (var i = 1; i < sampleCount; i++) {
+        final base = i * 3;
+        final x = samples[base], y = samples[base + 1];
+        if (x == lastX && y == lastY) continue;
+        canvas.lineTo(x, height - y);
+        lastX = x;
+        lastY = y;
+      }
+      canvas.strokePath();
+    }
+    canvas.restoreContext();
+    return;
+  }
+  double? px, py, pr;
+  for (var i = 0; i < sampleCount; i++) {
+    final base = i * 3;
+    final x = samples[base], y = samples[base + 1], r = samples[base + 2];
+    if (px != null && (x != px || y != py)) {
+      drawQuad(px, py!, pr!, x, y, r);
     }
     // Flipping the page Y axis reverses polygon winding.
-    canvas.drawEllipse(p[0], height - p[1], p[2], p[2], clockwise: false);
+    canvas.drawEllipse(x, height - y, r, r, clockwise: false);
     canvas.closePath();
-    previous = p;
+    px = x;
+    py = y;
+    pr = r;
   }
   canvas.fillPath();
   canvas.restoreContext();

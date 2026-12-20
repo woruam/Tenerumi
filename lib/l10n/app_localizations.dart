@@ -11,17 +11,16 @@ class AppLocalizations {
 
   bool get isItalian => locale.languageCode == 'it';
 
-  static const List<Locale> supportedLocales = [
-    Locale('en'),
-    Locale('it'),
-  ];
+  static const List<Locale> supportedLocales = [Locale('en'), Locale('it')];
 
   static const LocalizationsDelegate<AppLocalizations> delegate =
       _AppLocalizationsDelegate();
 
   static AppLocalizations of(BuildContext context) {
-    final localized =
-        Localizations.of<AppLocalizations>(context, AppLocalizations);
+    final localized = Localizations.of<AppLocalizations>(
+      context,
+      AppLocalizations,
+    );
     if (localized != null) return localized;
     try {
       final theme = Provider.of<ThemeController>(context, listen: false);
@@ -55,6 +54,103 @@ class AppLocalizations {
   // --- Home / Library ---
   String get appName => AppBrand.name;
   String get newNote => isItalian ? 'Nuovo Appunto' : 'New Note';
+  String get newNoteFab => isItalian ? 'Nuova nota' : 'New note';
+  String get newSection => isItalian ? 'Nuova sezione' : 'New section';
+  String get sectionNameLabel =>
+      isItalian ? 'Nome della sezione' : 'Section name';
+  String get sectionNameHint =>
+      isItalian ? 'Es. Università' : 'e.g. University';
+  String get sectionNameInvalid => isItalian
+      ? 'Inserisci una sezione da 1 a 40 caratteri (“Tutti” è riservato).'
+      : 'Enter a section name from 1 to 40 characters (“Tutti” is reserved).';
+  String get sectionSaveFailed =>
+      isItalian ? 'Impossibile salvare la sezione' : 'Failed to save section';
+  String get archive => isItalian ? 'Archivio' : 'Archive';
+  String get archiveSubtitle =>
+      isItalian ? 'Sezioni archiviate' : 'Archived sections';
+  String get archiveAction => isItalian ? 'Archivia' : 'Archive';
+  String get deleteSectionAction =>
+      isItalian ? 'Elimina sezione' : 'Delete section';
+  String get restoreSection => isItalian ? 'Ripristina' : 'Restore';
+  String get sectionArchived =>
+      isItalian ? 'Sezione archiviata' : 'Section archived';
+  String sectionArchivedNamed(String name) =>
+      isItalian ? 'Sezione “$name” archiviata' : 'Section “$name” archived';
+  String get sectionRestored =>
+      isItalian ? 'Sezione ripristinata' : 'Section restored';
+  String sectionRestoredNamed(String name) =>
+      isItalian ? 'Sezione “$name” ripristinata' : 'Section “$name” restored';
+  String get sectionDeleted =>
+      isItalian ? 'Sezione eliminata' : 'Section deleted';
+  String get sectionArchiveFailed => isItalian
+      ? 'Impossibile archiviare la sezione'
+      : 'Failed to archive section';
+  String get sectionRestoreFailed => isItalian
+      ? 'Impossibile ripristinare la sezione'
+      : 'Failed to restore section';
+  String get sectionDeleteFailed => isItalian
+      ? 'Impossibile eliminare la sezione'
+      : 'Failed to delete section';
+  String get archivedSectionsEmptyTitle =>
+      isItalian ? 'Nessuna sezione archiviata' : 'No archived sections';
+  String get archivedSectionsEmptySubtitle => isItalian
+      ? 'Tieni premuta una foglia nella home per archiviare una sezione senza eliminare gli appunti.'
+      : 'Press and hold a leaf on the home screen to archive a section without deleting notes.';
+  String get archivedSectionEmptyNotes => isItalian
+      ? 'Nessun appunto in questa sezione.'
+      : 'No notes in this section.';
+  String get notesStayInAllNotes => isItalian
+      ? 'Gli appunti archiviati restano comunque disponibili in Tutti gli appunti.'
+      : 'Archived notes remain available in All notes.';
+  String get sectionAlreadyExists => isItalian
+      ? 'Esiste già una sezione con questo nome.'
+      : 'A section with this name already exists.';
+  String sectionAlreadyArchived(String name) => isItalian
+      ? '“$name” è archiviata. Ripristinala dall’Archivio.'
+      : '“$name” is archived. Restore it from Archive.';
+  String archiveSectionConfirmTitle(String name) =>
+      isItalian ? 'Archiviare “$name”?' : 'Archive “$name”?';
+  String archiveSectionConfirmMessage(String name, int count) {
+    if (count == 0) {
+      return isItalian
+          ? 'La sezione “$name” verrà spostata nell’Archivio. Potrai ripristinarla in qualsiasi momento.'
+          : 'The section “$name” will be moved to Archive. You can restore it anytime.';
+    }
+    if (count == 1) {
+      return isItalian
+          ? 'La sezione “$name” contiene 1 appunto. Verrà spostata nell’Archivio senza toccare il file: l’appunto resterà in Tutti gli appunti e nell’Archivio.'
+          : 'The section “$name” contains 1 note. It will be moved to Archive without touching the file: the note will remain in All notes and in Archive.';
+    }
+    return isItalian
+        ? 'La sezione “$name” contiene $count appunti. Verrà spostata nell’Archivio senza toccare i file: gli appunti resteranno in Tutti gli appunti e nell’Archivio.'
+        : 'The section “$name” contains $count notes. It will be moved to Archive without touching the files: the notes will remain in All notes and in Archive.';
+  }
+  String deleteSectionConfirmTitle(String name) =>
+      isItalian ? 'Eliminare la sezione “$name”?' : 'Delete section “$name”?';
+  String deleteSectionConfirmMessage(String name, int count) {
+    if (count == 0) {
+      return isItalian
+          ? 'Verrà eliminata solo la sezione “$name”.'
+          : 'Only the section “$name” will be deleted.';
+    }
+    if (count == 1) {
+      return isItalian
+          ? 'La sezione “$name” contiene 1 appunto. Verrà eliminata solo la sezione: il file resterà in Tutti gli appunti.'
+          : 'The section “$name” contains 1 note. Only the section will be deleted: the file will remain in All notes.';
+    }
+    return isItalian
+        ? 'La sezione “$name” contiene $count appunti. Verrà eliminata solo la sezione: i file resteranno in Tutti gli appunti.'
+        : 'The section “$name” contains $count notes. Only the section will be deleted: the files will remain in All notes.';
+  }
+  String get noSectionsAvailable =>
+      isItalian ? 'Nessuna sezione disponibile' : 'No sections available';
+  String get selectSectionHint =>
+      isItalian ? 'Seleziona una sezione' : 'Select a section';
+  String currentSectionArchivedNote(String name) => isItalian
+      ? 'Sezione attuale: $name (archiviata o rimossa)'
+      : 'Current section: $name (archived or removed)';
+  String get backToSections =>
+      isItalian ? 'Torna alle sezioni' : 'Back to sections';
   String get noDocumentsHere =>
       isItalian ? 'Nessun documento qui' : 'No documents here';
   String get tapPlusToStart => isItalian
@@ -76,24 +172,25 @@ class AppLocalizations {
   String fileOpenFailed(Object err) => isItalian
       ? 'Impossibile aprire il file: $err'
       : 'Failed to open file: $err';
-  String get fileReadError => isItalian
-      ? 'Errore nella lettura del file.'
-      : 'Error reading file.';
+  String get fileReadError =>
+      isItalian ? 'Errore nella lettura del file.' : 'Error reading file.';
   String get physicalFileNotFound => isItalian
       ? 'Impossibile trovare il file fisico!'
       : 'Physical file not found!';
+  String openingNoteLabel(String title) =>
+      isItalian ? 'Apertura di $title' : 'Opening $title';
   String get untitledDocument => isItalian ? 'Senza Titolo' : 'Untitled';
   String get documentTitleLabel =>
       isItalian ? 'Titolo del documento' : 'Document title';
   String get documentTitleHint =>
       isItalian ? 'Es. Lezione di Matematica' : 'e.g. Math Lecture';
   String get createSheet => isItalian ? 'Crea Foglio' : 'Create Note';
-  String get infiniteCanvas => isItalian ? 'Canvas infinito' : 'Infinite canvas';
+  String get infiniteCanvas =>
+      isItalian ? 'Canvas infinito' : 'Infinite canvas';
   String get infiniteCanvasSubtitle => isItalian
       ? 'Scrivi e spostati liberamente in tutte le direzioni'
       : 'Write and move freely in all directions';
-  String get pageModelHeader =>
-      isItalian ? 'MODELLO PAGINA' : 'PAGE TEMPLATE';
+  String get pageModelHeader => isItalian ? 'MODELLO PAGINA' : 'PAGE TEMPLATE';
   String get pluginsTooltip => 'Plugin';
   String get defaultTagAll => isItalian ? 'Tutti' : 'All';
   String get defaultTagNotes => isItalian ? 'Appunti' : 'Notes';
@@ -147,15 +244,14 @@ class AppLocalizations {
   String get appearanceSubtitle => isItalian
       ? 'Colori, sfondo e stile delle icone'
       : 'Colors, background, and icon style';
-  String get dynamicColors =>
-      isItalian ? 'Colori dinamici (Material You)' : 'Dynamic colors (Material You)';
-  String get dynamicColorsSubtitle => isItalian
-      ? 'Segue lo sfondo del telefono'
-      : 'Follows phone wallpaper';
+  String get dynamicColors => isItalian
+      ? 'Colori dinamici (Material You)'
+      : 'Dynamic colors (Material You)';
+  String get dynamicColorsSubtitle =>
+      isItalian ? 'Segue lo sfondo del telefono' : 'Follows phone wallpaper';
   String get pureBlack => isItalian ? 'Nero puro (OLED)' : 'Pure black (OLED)';
-  String get pureBlackSubtitle => isItalian
-      ? 'Sfondi completamente neri'
-      : 'Completely black backgrounds';
+  String get pureBlackSubtitle =>
+      isItalian ? 'Sfondi completamente neri' : 'Completely black backgrounds';
   String get customColor =>
       isItalian ? 'Colore personalizzato' : 'Custom color';
   String get iconStyle => isItalian ? 'Stile delle icone' : 'Icon style';
@@ -178,18 +274,17 @@ class AppLocalizations {
   String get drawWithFingersSubtitle => isItalian
       ? 'Un dito disegna; due dita spostano e ingrandiscono. Disattiva per ignorare il palmo.'
       : 'One finger draws; two fingers pan and zoom. Turn off to ignore palm.';
-  String get stylusButtons => isItalian ? 'Tasti della penna' : 'Stylus buttons';
-  String get stylusProfileAuto => isItalian
-      ? 'Automatica (1 o 2 tasti)'
-      : 'Automatic (1 or 2 buttons)';
+  String get stylusButtons =>
+      isItalian ? 'Tasti della penna' : 'Stylus buttons';
+  String get stylusProfileAuto =>
+      isItalian ? 'Automatica (1 o 2 tasti)' : 'Automatic (1 or 2 buttons)';
   String get stylusProfileSingle => isItalian
       ? 'Un tasto (S Pen e simili)'
       : 'Single button (S Pen and similar)';
   String get stylusProfileTwo => isItalian
       ? 'Due tasti (Redmi Pen e simili)'
       : 'Two buttons (Redmi Pen and similar)';
-  String get stylusSideButton =>
-      isItalian ? 'Tasto laterale' : 'Side button';
+  String get stylusSideButton => isItalian ? 'Tasto laterale' : 'Side button';
   String get stylusButton1 => isItalian
       ? 'Tasto 1 (principale / vicino alla punta)'
       : 'Button 1 (primary / near tip)';
@@ -198,23 +293,22 @@ class AppLocalizations {
       : 'Button 2 (secondary / upper)';
   String get actionEraser => isItalian ? 'Gomma' : 'Eraser';
   String get actionLasso => isItalian ? 'Lazo' : 'Lasso';
-  String get actionHighlighter =>
-      isItalian ? 'Evidenziatore' : 'Highlighter';
+  String get actionHighlighter => isItalian ? 'Evidenziatore' : 'Highlighter';
   String get stylusSingleTip => isItalian
       ? 'Tieni premuto il tasto prima di toccare il foglio per usare '
-          'l’azione nel tratto. Rilascialo per tornare allo strumento scelto '
-          'dal tratto successivo. Le funzioni a distanza e Air Actions non sono incluse.'
+            'l’azione nel tratto. Rilascialo per tornare allo strumento scelto '
+            'dal tratto successivo. Le funzioni a distanza e Air Actions non sono incluse.'
       : 'Hold the button before touching the canvas to use the action '
-          'for that stroke. Release to return to your chosen tool on the next stroke. '
-          'Air Actions and hover gestures are not supported.';
+            'for that stroke. Release to return to your chosen tool on the next stroke. '
+            'Air Actions and hover gestures are not supported.';
   String get stylusTwoTip => isItalian
       ? 'Suggerimento: tieni premuto il tasto mentre scrivi per usare '
-          'l\'azione solo in quel tratto, oppure premilo mentre la penna '
-          'e\' sollevata (in hover) per attivare/disattivare l\'azione. '
-          'Il secondo tasto viene usato solo se la penna lo possiede.'
+            'l\'azione solo in quel tratto, oppure premilo mentre la penna '
+            'e\' sollevata (in hover) per attivare/disattivare l\'azione. '
+            'Il secondo tasto viene usato solo se la penna lo possiede.'
       : 'Tip: hold the button while drawing to use the action only for that '
-          'stroke, or press while hovering to toggle the action. '
-          'The second button is only used if your stylus has one.';
+            'stroke, or press while hovering to toggle the action. '
+            'The second button is only used if your stylus has one.';
 
   // Pages and navigation section
   String get pagesAndNavigation =>
@@ -256,8 +350,7 @@ class AppLocalizations {
   String get aboutTenerumi =>
       isItalian ? 'Informazioni su Tenerumi' : 'About Tenerumi';
   String get appInfoTitle => isItalian ? 'Info App' : 'App info';
-  String versionLabel(String v) =>
-      isItalian ? 'Versione $v' : 'Version $v';
+  String versionLabel(String v) => isItalian ? 'Versione $v' : 'Version $v';
   String buildLabel(String b) => isItalian ? 'Build $b' : 'Build $b';
   String get devVersion =>
       isItalian ? 'Versione in sviluppo' : 'Development version';
@@ -270,8 +363,7 @@ class AppLocalizations {
   String get licenses => isItalian ? 'Licenze' : 'Licenses';
 
   // Toolbar & Canvas
-  String get saveAsXopp =>
-      isItalian ? 'Salva come XOPP' : 'Save as XOPP';
+  String get saveAsXopp => isItalian ? 'Salva come XOPP' : 'Save as XOPP';
   String get exportPdf => isItalian ? 'Esporta PDF' : 'Export PDF';
   String get deleteCurrentPage =>
       isItalian ? 'Elimina pagina corrente' : 'Delete current page';
@@ -322,11 +414,9 @@ class AppLocalizations {
   String get lockLayer => isItalian ? 'Blocca' : 'Lock';
   String get unlockLayer => isItalian ? 'Sblocca' : 'Unlock';
   String get locked => isItalian ? 'Bloccato' : 'Locked';
-  String layerElementsCount(int count) => isItalian
-      ? '$count elementi'
-      : '$count elements';
-  String get deleteLayer =>
-      isItalian ? 'Elimina livello' : 'Delete layer';
+  String layerElementsCount(int count) =>
+      isItalian ? '$count elementi' : '$count elements';
+  String get deleteLayer => isItalian ? 'Elimina livello' : 'Delete layer';
   String deleteLayerConfirm(String name) => isItalian
       ? 'Eliminare “$name” e tutti i suoi elementi?'
       : 'Delete “$name” and all its elements?';
@@ -339,39 +429,36 @@ class AppLocalizations {
 
   // Tool label translation
   String toolLabel(EditingTool tool) => switch (tool) {
-        EditingTool.STYLUS => isItalian ? 'Penna' : 'Pen',
-        EditingTool.HIGHLIGHT => isItalian ? 'Evidenziatore' : 'Highlighter',
-        EditingTool.ERASER => isItalian ? 'Gomma' : 'Eraser',
-        EditingTool.SELECT => isItalian ? 'Selezione' : 'Selection',
-        EditingTool.MOVE => isItalian ? 'Sposta' : 'Move',
-        EditingTool.SHAPE_LINE => isItalian ? 'Linea' : 'Line',
-        EditingTool.SHAPE_DASHED_LINE =>
-          isItalian ? 'Linea tratteggiata' : 'Dashed line',
-        EditingTool.SHAPE_RECT => isItalian ? 'Rettangolo' : 'Rectangle',
-        EditingTool.SHAPE_CIRCLE => isItalian ? 'Cerchio' : 'Circle',
-        EditingTool.SHAPE_SQUARE => isItalian ? 'Quadrato' : 'Square',
-        EditingTool.SHAPE_CUBE => isItalian ? 'Cubo' : 'Cube',
-        EditingTool.SHAPE_CYLINDER => isItalian ? 'Cilindro' : 'Cylinder',
-        EditingTool.SHAPE_SPHERE => isItalian ? 'Sfera' : 'Sphere',
-        EditingTool.SHAPE_AXES =>
-          isItalian ? 'Assi cartesiani' : 'Cartesian axes',
-        _ => tool.name,
-      };
+    EditingTool.STYLUS => isItalian ? 'Penna' : 'Pen',
+    EditingTool.HIGHLIGHT => isItalian ? 'Evidenziatore' : 'Highlighter',
+    EditingTool.ERASER => isItalian ? 'Gomma' : 'Eraser',
+    EditingTool.SELECT => isItalian ? 'Selezione' : 'Selection',
+    EditingTool.MOVE => isItalian ? 'Sposta' : 'Move',
+    EditingTool.SHAPE_LINE => isItalian ? 'Linea' : 'Line',
+    EditingTool.SHAPE_DASHED_LINE =>
+      isItalian ? 'Linea tratteggiata' : 'Dashed line',
+    EditingTool.SHAPE_RECT => isItalian ? 'Rettangolo' : 'Rectangle',
+    EditingTool.SHAPE_CIRCLE => isItalian ? 'Cerchio' : 'Circle',
+    EditingTool.SHAPE_SQUARE => isItalian ? 'Quadrato' : 'Square',
+    EditingTool.SHAPE_CUBE => isItalian ? 'Cubo' : 'Cube',
+    EditingTool.SHAPE_CYLINDER => isItalian ? 'Cilindro' : 'Cylinder',
+    EditingTool.SHAPE_SPHERE => isItalian ? 'Sfera' : 'Sphere',
+    EditingTool.SHAPE_AXES => isItalian ? 'Assi cartesiani' : 'Cartesian axes',
+    _ => tool.name,
+  };
 
   // Paper template translation
   String paperTemplateName(String id) => switch (id.toLowerCase()) {
-        'bianco' || 'plain' => isItalian ? 'Bianco' : 'Plain',
-        'righe' || 'lined' => isItalian ? 'Righe' : 'Lined',
-        'righe con margine' || 'ruled' =>
-          isItalian ? 'Righe con margine' : 'Ruled',
-        'quadretti' || 'graph' => isItalian ? 'Quadretti' : 'Grid',
-        'puntini' || 'dotted' => isItalian ? 'Puntini' : 'Dotted',
-        'carta di smith' || 'smith' =>
-          isItalian ? 'Carta di Smith' : 'Smith Chart',
-        'nothing dark' => 'Nothing Dark',
-        'nothing light' => 'Nothing Light',
-        _ => id,
-      };
+    'bianco' || 'plain' => isItalian ? 'Bianco' : 'Plain',
+    'righe' || 'lined' => isItalian ? 'Righe' : 'Lined',
+    'righe con margine' || 'ruled' => isItalian ? 'Righe con margine' : 'Ruled',
+    'quadretti' || 'graph' => isItalian ? 'Quadretti' : 'Grid',
+    'puntini' || 'dotted' => isItalian ? 'Puntini' : 'Dotted',
+    'carta di smith' || 'smith' => isItalian ? 'Carta di Smith' : 'Smith Chart',
+    'nothing dark' => 'Nothing Dark',
+    'nothing light' => 'Nothing Light',
+    _ => id,
+  };
 }
 
 class _AppLocalizationsDelegate
@@ -379,8 +466,9 @@ class _AppLocalizationsDelegate
   const _AppLocalizationsDelegate();
 
   @override
-  bool isSupported(Locale locale) =>
-      AppLocalizations.supportedLocales.any((l) => l.languageCode == locale.languageCode);
+  bool isSupported(Locale locale) => AppLocalizations.supportedLocales.any(
+    (l) => l.languageCode == locale.languageCode,
+  );
 
   @override
   Future<AppLocalizations> load(Locale locale) {

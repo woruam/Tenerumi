@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:xournalpp/src/app_brand.dart';
 import 'package:xournalpp/src/compat/brand_preferences_stub.dart'
     if (dart.library.io) 'package:xournalpp/src/compat/brand_preferences_io.dart';
@@ -12,7 +14,11 @@ import 'package:xournalpp/pages/OpenPage.dart';
 import 'package:xournalpp/plugins/plugin_controller.dart';
 import 'package:flutter/services.dart';
 import 'package:xournalpp/src/external_documents.dart';
+import 'package:xournalpp/src/XppFile.dart';
 import 'package:xournalpp/pages/WorkspacePage.dart';
+import 'package:xournalpp/widgets/app_snack_bar.dart';
+import 'package:xournalpp/widgets/botanical_note_opening_overlay.dart';
+import 'package:xournalpp/widgets/progressive_document_page.dart';
 
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:xournalpp/l10n/app_localizations.dart';
@@ -63,25 +69,81 @@ class _XournalppMobileState extends State<XournalppMobile> {
       : null;
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
+  late final _snackBarObserver = AppSnackBarObserver(_messenger);
   Future<void> _documentQueue = Future<void>.value();
+  BotanicalNoteOpeningSession? _activeOpeningSession;
 
   void _openDocument(Map<String, String> document) {
     _documentQueue = _documentQueue.then((_) async {
+      BotanicalNoteOpeningSession? session;
       try {
+        final overlay = _navigator.currentState?.overlay;
+        final overlayContext = overlay?.context;
+        if (overlay != null &&
+            overlayContext != null &&
+            overlayContext.mounted &&
+            mounted) {
+          final rawName = document['name'] ?? document['uri'] ?? '';
+          final title = rawName.isEmpty
+              ? AppLocalizations.of(overlayContext).untitledDocument
+              : XppFile.titleFromPath(rawName);
+          session = BotanicalNoteOpeningSession.start(
+            context: overlayContext,
+            overlay: overlay,
+            brightness: MediaQuery.platformBrightnessOf(overlayContext),
+            data: BotanicalNoteOpeningData(title: title),
+          );
+          _activeOpeningSession = session;
+        }
+
         final file = await ExternalDocuments.importPdf(document);
-        if (!mounted) return;
-        _navigator.currentState?.push(
-          MaterialPageRoute<void>(
-            builder: (_) => WorkspacePage(initialFile: file),
+        if (!mounted) {
+          session?.dismissImmediate();
+          return;
+        }
+        session?.ensureCoveredNow();
+        if (!mounted) {
+          session?.dismissImmediate();
+          return;
+        }
+        final navigator = _navigator.currentState;
+        if (navigator == null) {
+          session?.dismissImmediate();
+          return;
+        }
+        final routeContext = session?.overlayContext ?? navigator.context;
+        if (!routeContext.mounted) {
+          session?.dismissImmediate();
+          return;
+        }
+        final route = buildFastDocumentRoute<void>(
+          context: routeContext,
+          instantEnter: session != null,
+          builder: (_) => WorkspacePage(
+            initialFile: file,
+            openingVeilOpaque: session?.veilOpaqueListenable,
+            canSuppressHiddenPaint: session != null
+                ? () => session!.canSuppressHiddenPaint
+                : null,
           ),
         );
+        unawaited(navigator.push<void>(route));
+        if (session != null) {
+          await session.revealAfterRouteReady(route: route);
+        }
       } catch (_) {
-        if (mounted)
-          _messenger.currentState?.showSnackBar(
-            const SnackBar(
-              content: Text('Impossibile aprire il PDF selezionato'),
-            ),
+        session?.dismissImmediate();
+        if (mounted) {
+          showAppSnackBarWithMessenger(
+            _messenger.currentState,
+            content: const Text('Impossibile aprire il PDF selezionato'),
+            isError: true,
           );
+        }
+      } finally {
+        if (identical(_activeOpeningSession, session)) {
+          _activeOpeningSession = null;
+        }
       }
     });
   }
@@ -111,6 +173,8 @@ class _XournalppMobileState extends State<XournalppMobile> {
 
   @override
   void dispose() {
+    _activeOpeningSession?.dismissImmediate();
+    _activeOpeningSession = null;
     _theme.dispose();
     if (AppFeatures.plugins) _plugins?.dispose();
     ExternalDocuments.channel.setMethodCallHandler(null);
@@ -136,6 +200,7 @@ class _XournalppMobileState extends State<XournalppMobile> {
             return MaterialApp(
               navigatorKey: _navigator,
               scaffoldMessengerKey: _messenger,
+              navigatorObservers: [_snackBarObserver],
               debugShowCheckedModeBanner: false,
               title: AppBrand.name,
               locale: theme.locale,
@@ -151,7 +216,10 @@ class _XournalppMobileState extends State<XournalppMobile> {
                 flutterColorScheme(darkDynamic),
               ),
               themeMode: ThemeMode.dark,
-              home: OpenPage(restoreWorkspace: widget.initialDocuments.isEmpty),
+              home: OpenPage(
+                restoreWorkspace: widget.initialDocuments.isEmpty,
+                followSystemBrightness: true,
+              ),
             );
           },
         ),

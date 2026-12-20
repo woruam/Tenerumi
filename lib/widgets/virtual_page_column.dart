@@ -12,6 +12,8 @@ class VirtualPageColumn extends StatefulWidget {
   final ValueChanged<Set<int>>? onVisiblePages;
   final ValueChanged<int>? onCurrentPage;
   final Color? currentPageBorderColor;
+  final bool initialCurrentPageOnly;
+  final ValueListenable<bool>? currentPageOnlyListenable;
   const VirtualPageColumn({
     super.key,
     required this.transform,
@@ -22,6 +24,8 @@ class VirtualPageColumn extends StatefulWidget {
     this.onVisiblePages,
     this.onCurrentPage,
     this.currentPageBorderColor,
+    this.initialCurrentPageOnly = false,
+    this.currentPageOnlyListenable,
   });
   @override
   State<VirtualPageColumn> createState() => _VirtualPageColumnState();
@@ -39,6 +43,7 @@ class _VirtualPageColumnState extends State<VirtualPageColumn> {
     super.initState();
     _layout();
     widget.transform.addListener(_viewportChanged);
+    widget.currentPageOnlyListenable?.addListener(_viewportChanged);
     _viewportChanged();
   }
 
@@ -74,6 +79,10 @@ class _VirtualPageColumnState extends State<VirtualPageColumn> {
       old.transform.removeListener(_viewportChanged);
       widget.transform.addListener(_viewportChanged);
     }
+    if (old.currentPageOnlyListenable != widget.currentPageOnlyListenable) {
+      old.currentPageOnlyListenable?.removeListener(_viewportChanged);
+      widget.currentPageOnlyListenable?.addListener(_viewportChanged);
+    }
     if (!listEquals(old.heights, widget.heights)) _layout();
     _viewportChanged();
     _scheduleCallbacks(); // PDF epochs can change while the range stays the same.
@@ -106,6 +115,14 @@ class _VirtualPageColumnState extends State<VirtualPageColumn> {
         (center - _centers[current - 1]).abs() <=
             (center - _centers[current]).abs())
       current--;
+    if ((widget.currentPageOnlyListenable?.value ??
+            widget.initialCurrentPageOnly) &&
+        next.length > 1) {
+      final int only = next.contains(current) ? current : next.first;
+      next
+        ..clear()
+        ..add(only);
+    }
     final changed = !listEquals(_visible, next);
     final currentChanged = current != _current;
     _current = current;
@@ -129,6 +146,7 @@ class _VirtualPageColumnState extends State<VirtualPageColumn> {
 
   @override
   void dispose() {
+    widget.currentPageOnlyListenable?.removeListener(_viewportChanged);
     widget.transform.removeListener(_viewportChanged);
     super.dispose();
   }

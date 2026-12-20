@@ -65,11 +65,19 @@ class FilePickerCross {
 
   static Future<String> resolvePath(String path) => storage.resolve(path);
   static const _documents = MethodChannel('online.xournal.mobile/documents');
+  static final _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
   final Uint8List _bytes;
   final String? path;
+
+  /// Optional SHA-256 hex digest computed during the exact same native read
+  /// pass as [_bytes]. Callers must never attach an unverified/cached digest.
+  final String? precomputedHash;
   bool reopenableGrant = true;
-  String get contentHash => sha256.convert(_bytes).toString();
-  Future<String> contentHashAsync() => responsiveHash(_bytes);
+  String get contentHash =>
+      precomputedHash ?? sha256.convert(_bytes).toString();
+  Future<String> contentHashAsync() => precomputedHash != null
+      ? Future.value(precomputedHash!)
+      : responsiveHash(_bytes);
   Future<bool> verifyAt(String path, {String? expectedHash}) async {
     try {
       return await hashAt(path, maxBytes: _bytes.length + 1) ==
@@ -96,6 +104,7 @@ class FilePickerCross {
     FileTypeCross type = FileTypeCross.any,
     String? fileExtension,
     this.path,
+    this.precomputedHash,
   }) : _bytes = bytes;
 
   String? get fileName {
@@ -112,6 +121,8 @@ class FilePickerCross {
     FileTypeCross type = FileTypeCross.any,
     String? fileExtension,
     int maxBytes = 128 * 1024 * 1024,
+    bool preferHash = false,
+    void Function(String? name)? onSelected,
   }) async {
     FileType fileType = FileType.any;
     List<String>? extensions;
@@ -143,6 +154,7 @@ class FilePickerCross {
     final selectedPath =
         file.path ??
         (file.uri.scheme == 'content' ? file.uri.toString() : null);
+    onSelected?.call(file.name.isNotEmpty ? file.name : selectedPath);
     // v13 reads local paths, Android content URIs and browser blobs through
     // PlatformFile, without requiring a filesystem path or eager withData.
     final reportedLength = file.lengthSync();
@@ -151,7 +163,9 @@ class FilePickerCross {
     }
     if (selectedPath?.startsWith('content://') == true) {
       // Use our bounded native reader for the explicitly selected SAF URI.
-      return fromInternalPath(path: selectedPath!, maxBytes: maxBytes);
+      return preferHash
+          ? fromInternalPathWithHash(path: selectedPath!, maxBytes: maxBytes)
+          : fromInternalPath(path: selectedPath!, maxBytes: maxBytes);
     }
     final data = await readLimitedBytes(file.readAsByteStream(), maxBytes);
     return FilePickerCross(
@@ -162,6 +176,76 @@ class FilePickerCross {
           selectedPath ??
           (file.uri.scheme == 'content' ? file.uri.toString() : file.name),
     );
+  }
+
+  /// Reads a file previously stored via [saveToPath], computing SHA-256 inline
+  /// on Android for `content://` URIs and private app notes under
+  /// `app_flutter/xournalpp/` when supported, avoiding a second IO pass or a
+  /// pure-Dart hash worker. Falls back cleanly to [fromInternalPath] / Dart IO.
+  static Future<FilePickerCross> fromInternalPathWithHash({
+    required String path,
+    int maxBytes = 128 * 1024 * 1024,
+  }) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      if (path.startsWith('content://')) {
+        try {
+          final raw = await _documents.invokeMethod<Object?>('readWithHash', {
+            'uri': path,
+            'maxBytes': maxBytes,
+          });
+          if (raw is Map) {
+            final data = raw['bytes'];
+            final hash = raw['hash'];
+            if (data is Uint8List &&
+                hash is String &&
+                _sha256HexPattern.hasMatch(hash)) {
+              if (data.length > maxBytes) {
+                throw const FormatException('File troppo grande');
+              }
+              return FilePickerCross(data, path: path, precomputedHash: hash);
+            }
+          }
+        } on MissingPluginException {
+          // Older host without readWithHash: fall back to read.
+        } on PlatformException catch (error) {
+          if (error.code != 'unimplemented') rethrow;
+        }
+        return fromInternalPath(path: path, maxBytes: maxBytes);
+      }
+
+      final resolved = await storage.resolve(path);
+      if (resolved.contains('/app_flutter/xournalpp/')) {
+        try {
+          final raw = await _documents.invokeMethod<Object?>(
+            'readLocalWithHash',
+            {'path': resolved, 'maxBytes': maxBytes},
+          );
+          if (raw is Map) {
+            final data = raw['bytes'];
+            final hash = raw['hash'];
+            if (data is Uint8List &&
+                hash is String &&
+                _sha256HexPattern.hasMatch(hash)) {
+              if (data.length > maxBytes) {
+                throw const FormatException('File troppo grande');
+              }
+              return FilePickerCross(
+                data,
+                path: resolved,
+                precomputedHash: hash,
+              );
+            }
+          }
+        } on MissingPluginException {
+          // Older host without readLocalWithHash: fall back to Dart read.
+        } on PlatformException catch (error) {
+          if (error.code != 'unimplemented') rethrow;
+        }
+      }
+      final data = await storage.readFile(resolved, maxBytes: maxBytes);
+      return FilePickerCross(data, path: resolved);
+    }
+    return fromInternalPath(path: path, maxBytes: maxBytes);
   }
 
   /// Reads a file previously stored via [saveToPath]. Bare file names are

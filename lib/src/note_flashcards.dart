@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:xml/xml.dart';
 
 abstract final class FlashcardLimits {
+  static final _idPattern = RegExp(r'^[a-zA-Z0-9_-]{1,100}$');
   static const maxCards = 10000;
   static const maxEncodedBytes = 64 * 1024 * 1024;
   static const maxCropBytes = 8 * 1024 * 1024;
@@ -17,7 +18,7 @@ abstract final class FlashcardLimits {
     final ids = <String>{};
     for (final card in cards) {
       if (++count > maxCards ||
-          !RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(card.id) ||
+          !_idPattern.hasMatch(card.id) ||
           !ids.add(card.id))
         throw const FormatException('Flashcard duplicate o troppo numerose');
       for (final side in [card.front, card.back]) {
@@ -88,19 +89,28 @@ class NoteFlashcard {
     Iterable<XmlElement> elements, {
     List<String>? warnings,
   }) {
+    return decodeEntries(
+      elements.map((e) => (raw: e.innerText, decoded: null)),
+      warnings: warnings,
+    );
+  }
+
+  static Map<String, NoteFlashcard> decodeEntries(
+    Iterable<({String raw, Object? decoded})> entries, {
+    List<String>? warnings,
+  }) {
     final cards = <String, NoteFlashcard>{};
     var total = 0;
-    for (final e in elements) {
+    for (final entry in entries) {
       try {
         if (cards.length >= FlashcardLimits.maxCards)
           throw const FormatException('Troppe schede');
-        total += utf8.encode(e.innerText).length;
+        total += utf8.encode(entry.raw).length;
         if (total > FlashcardLimits.maxEncodedBytes)
           throw const FormatException('Schede troppo grandi');
-        final v = jsonDecode(e.innerText) as Map;
+        final v = (entry.decoded ?? jsonDecode(entry.raw)) as Map;
         final id = v['id'] as String;
-        if (!RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id) ||
-            cards.containsKey(id))
+        if (!FlashcardLimits._idPattern.hasMatch(id) || cards.containsKey(id))
           throw const FormatException('ID invalido o duplicato');
         final card = NoteFlashcard(
           id: id,

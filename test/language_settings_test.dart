@@ -142,10 +142,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home-all-notes')));
+      await tester.pumpAndSettle();
 
       // 1. Check default English UI on OpenPage / Library
       expect(find.text('No documents here'), findsOneWidget);
-      expect(find.text('New Note'), findsOneWidget);
+      expect(find.text('New note'), findsOneWidget);
       expect(find.text('Open file'), findsOneWidget);
 
       // 2. Open Settings
@@ -186,7 +188,7 @@ void main() {
 
       // Library now displays Italian
       expect(find.text('Nessun documento qui'), findsOneWidget);
-      expect(find.text('Nuovo Appunto'), findsOneWidget);
+      expect(find.text('Nuova nota'), findsOneWidget);
       expect(find.text('Apri file'), findsOneWidget);
 
       // 5. Open settings again and switch back to English
@@ -210,7 +212,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('No documents here'), findsOneWidget);
-      expect(find.text('New Note'), findsOneWidget);
+      expect(find.text('New note'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       theme.dispose();

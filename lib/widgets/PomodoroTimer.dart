@@ -1,4 +1,4 @@
-import 'package:xournalpp/src/app_appearance.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -248,25 +248,34 @@ class _PomodoroTimerState extends State<PomodoroTimer>
     }
   }
 
-  Color get _accent {
+  Color _accentFor(BotanicalPalette palette) {
     switch (_phase) {
       case PomodoroPhase.work:
-        return Theme.of(context).colorScheme.primary; // accento globale
+        return palette.accent;
       case PomodoroPhase.shortBreak:
-        return const Color(0xFF26A69A);
+        return palette.isDark
+            ? const Color(0xFF6EC9A4)
+            : const Color(0xFF2E8B6E);
       case PomodoroPhase.longBreak:
-        return const Color(0xFF1E88E5);
+        return palette.isDark
+            ? const Color(0xFF7FB4D6)
+            : const Color(0xFF3A7CA5);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final palette = BotanicalPalette.of(context);
     final total = _phaseDuration(_phase).inSeconds;
     final progress = total == 0
         ? 0.0
         : (1 - (_remaining.inSeconds / total)).clamp(0.0, 1.0);
-    final accent = _accent;
+    final accent = _accentFor(palette);
     final icons = context.watch<ThemeController>().icons;
+    final Color onAccent =
+        ThemeData.estimateBrightnessForColor(accent) == Brightness.dark
+        ? Colors.white
+        : const Color(0xFF0E1D11);
 
     // Puntini del ciclo: quante sessioni di lavoro completate nel giro attuale.
     // Durante la pausa lunga il giro e' completo (tutti accesi); dopo, riparte da 0.
@@ -275,7 +284,11 @@ class _PomodoroTimerState extends State<PomodoroTimer>
 
     final TextStyle timeStyle =
         (Theme.of(context).textTheme.displaySmall ?? const TextStyle())
-            .copyWith(color: Colors.white, fontSize: 38);
+            .copyWith(
+              color: palette.ink,
+              fontSize: 36,
+              fontWeight: FontWeight.w500,
+            );
 
     return RepaintBoundary(
       child: Material(
@@ -283,9 +296,19 @@ class _PomodoroTimerState extends State<PomodoroTimer>
         child: Container(
           width: 252,
           padding: const EdgeInsets.all(16),
-          decoration: const ShapeDecoration(
-            color: AppAppearance.panel,
-            shape: AppAppearance.panelShape,
+          decoration: BoxDecoration(
+            color: palette.surfaceRaised,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: palette.border),
+            boxShadow: [
+              BoxShadow(
+                color: palette.isDark
+                    ? const Color(0x55000000)
+                    : const Color(0x1818281B),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -302,13 +325,13 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                     ),
                   ),
                   const SizedBox(width: 8),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'POMODORO',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: palette.ink,
                         fontWeight: FontWeight.bold,
-                        letterSpacing: 2,
+                        letterSpacing: 1.8,
                         fontSize: 12,
                       ),
                     ),
@@ -317,14 +340,14 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                     onTap: () => setState(() => _showSettings = !_showSettings),
                     child: Icon(
                       icons.tune,
-                      color: _showSettings ? accent : Colors.white70,
+                      color: _showSettings ? accent : palette.inkMuted,
                       size: 18,
                     ),
                   ),
                   const SizedBox(width: 12),
                   InkWell(
                     onTap: widget.onClose,
-                    child: Icon(icons.close, color: Colors.white70, size: 18),
+                    child: Icon(icons.close, color: palette.inkMuted, size: 18),
                   ),
                 ],
               ),
@@ -353,7 +376,7 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                           painter: _DotRingPainter(
                             progress: progress,
                             accent: accent,
-                            base: Colors.white12,
+                            base: palette.border,
                           ),
                         ),
                       ),
@@ -373,7 +396,7 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                     height: 8,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: done ? accent : Colors.white24,
+                      color: done ? accent : palette.border,
                     ),
                   );
                 }),
@@ -385,24 +408,28 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                   _circleButton(
                     icon: _running ? icons.pause : icons.play,
                     color: accent,
+                    iconColor: onAccent,
                     onTap: _running ? _pause : _start,
                   ),
                   _circleButton(
                     icon: icons.reset,
-                    color: Colors.white24,
+                    color: palette.chipSelectedBg,
+                    iconColor: palette.ink,
                     onTap: _reset,
                   ),
                   _circleButton(
                     icon: icons.skip,
-                    color: Colors.white24,
+                    color: palette.chipSelectedBg,
+                    iconColor: palette.ink,
                     onTap: () => _completePhase(manual: true),
                   ),
                 ],
               ),
               if (_showSettings) ...[
                 const SizedBox(height: 12),
-                Divider(color: Colors.grey.shade800),
+                Divider(color: palette.divider),
                 _durationRow(
+                  palette,
                   'Lavoro',
                   workMinutes,
                   (v) {
@@ -413,6 +440,7 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                   max: 90,
                 ),
                 _durationRow(
+                  palette,
                   'Pausa breve',
                   shortBreakMinutes,
                   (v) {
@@ -423,6 +451,7 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                   max: 30,
                 ),
                 _durationRow(
+                  palette,
                   'Pausa lunga',
                   longBreakMinutes,
                   (v) {
@@ -433,6 +462,7 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                   max: 60,
                 ),
                 _durationRow(
+                  palette,
                   'Cicli',
                   cyclesBeforeLongBreak,
                   (v) {
@@ -447,10 +477,13 @@ class _PomodoroTimerState extends State<PomodoroTimer>
                   padding: const EdgeInsets.only(top: 4),
                   child: Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Avvio automatico',
-                          style: TextStyle(color: Colors.white70, fontSize: 13),
+                          style: TextStyle(
+                            color: palette.inkMuted,
+                            fontSize: 13,
+                          ),
                         ),
                       ),
                       Switch(
@@ -475,6 +508,7 @@ class _PomodoroTimerState extends State<PomodoroTimer>
   Widget _circleButton({
     required IconData icon,
     required Color color,
+    required Color iconColor,
     required VoidCallback onTap,
   }) {
     return Material(
@@ -485,13 +519,14 @@ class _PomodoroTimerState extends State<PomodoroTimer>
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(10),
-          child: Icon(icon, color: Colors.white, size: 22),
+          child: Icon(icon, color: iconColor, size: 22),
         ),
       ),
     );
   }
 
   Widget _durationRow(
+    BotanicalPalette palette,
     String label,
     int value,
     ValueChanged<int> onChanged, {
@@ -506,14 +541,16 @@ class _PomodoroTimerState extends State<PomodoroTimer>
           Expanded(
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white70, fontSize: 13),
+              style: TextStyle(color: palette.inkMuted, fontSize: 13),
             ),
           ),
           InkWell(
             onTap: value > min ? () => onChanged(value - 1) : null,
             child: Icon(
               Icons.remove_circle_outline,
-              color: value > min ? Colors.white : Colors.white24,
+              color: value > min
+                  ? palette.ink
+                  : palette.inkMuted.withValues(alpha: 0.35),
               size: 20,
             ),
           ),
@@ -522,14 +559,16 @@ class _PomodoroTimerState extends State<PomodoroTimer>
             alignment: Alignment.center,
             child: Text(
               '$value$suffix',
-              style: const TextStyle(color: Colors.white, fontSize: 13),
+              style: TextStyle(color: palette.ink, fontSize: 13),
             ),
           ),
           InkWell(
             onTap: value < max ? () => onChanged(value + 1) : null,
             child: Icon(
               Icons.add_circle_outline,
-              color: value < max ? Colors.white : Colors.white24,
+              color: value < max
+                  ? palette.ink
+                  : palette.inkMuted.withValues(alpha: 0.35),
               size: 20,
             ),
           ),

@@ -400,6 +400,8 @@ void main() {
       ctrl.setPenProps(Colors.red, null);
       ctrl.setHighlighterProps(Colors.amber, null);
       await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('document-settings')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('layers-manager')));
       await tester.pumpAndSettle();
       expect(find.byType(DocumentNavigator), findsOneWidget);

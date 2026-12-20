@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:xournalpp/controllers/canvas_controller.dart';
 import 'package:xournalpp/src/XppPageSize.dart';
-import 'package:xournalpp/src/app_appearance.dart';
+import 'package:xournalpp/widgets/app_snack_bar.dart';
 
 /// Mostra il dialogo modale per espandere rapidamente il foglio (in basso e/o a destra)
 /// oppure per specificare dimensioni personalizzate in pt o mm.
@@ -19,10 +19,8 @@ Future<void> showExpandPageDialog(
 
   await showDialog<void>(
     context: context,
-    builder: (ctx) => _ExpandPageDialog(
-      controller: controller,
-      pageIndex: targetIndex,
-    ),
+    builder: (ctx) =>
+        _ExpandPageDialog(controller: controller, pageIndex: targetIndex),
   );
 }
 
@@ -30,10 +28,7 @@ class _ExpandPageDialog extends StatefulWidget {
   final CanvasController controller;
   final int pageIndex;
 
-  const _ExpandPageDialog({
-    required this.controller,
-    required this.pageIndex,
-  });
+  const _ExpandPageDialog({required this.controller, required this.pageIndex});
 
   @override
   State<_ExpandPageDialog> createState() => _ExpandPageDialogState();
@@ -88,8 +83,10 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
     final rawW = double.tryParse(_widthController.text.replaceAll(',', '.'));
     final rawH = double.tryParse(_heightController.text.replaceAll(',', '.'));
     if (rawW == null || rawH == null || rawW <= 10 || rawH <= 10) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Inserisci dimensioni valide (superiori a 10).')),
+      showAppSnackBar(
+        context,
+        content: const Text('Inserisci dimensioni valide (superiori a 10).'),
+        isError: true,
       );
       return;
     }
@@ -109,17 +106,16 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
   void _showFeedbackSnackBar() {
     final page = widget.controller.file!.pages![widget.pageIndex];
     final size = page.pageSize ?? XppPageSize.a4;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Foglio ${widget.pageIndex + 1} ridimensionato a '
-          '${size.width.toStringAsFixed(0)} × ${size.height.toStringAsFixed(0)} pt '
-          '(${(size.width * _ptToMm).toStringAsFixed(0)} × ${(size.height * _ptToMm).toStringAsFixed(0)} mm)',
-        ),
-        action: SnackBarAction(
-          label: 'Annulla',
-          onPressed: widget.controller.undo,
-        ),
+    showAppSnackBar(
+      context,
+      content: Text(
+        'Foglio ${widget.pageIndex + 1} ridimensionato a '
+        '${size.width.toStringAsFixed(0)} × ${size.height.toStringAsFixed(0)} pt '
+        '(${(size.width * _ptToMm).toStringAsFixed(0)} × ${(size.height * _ptToMm).toStringAsFixed(0)} mm)',
+      ),
+      action: SnackBarAction(
+        label: 'Annulla',
+        onPressed: widget.controller.undo,
       ),
     );
   }
@@ -141,7 +137,6 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
     final int totalPages = widget.controller.file?.pages?.length ?? 1;
 
     return AlertDialog(
-      shape: AppAppearance.panelShape,
       title: Row(
         children: [
           Icon(Icons.aspect_ratio_outlined, color: theme.colorScheme.primary),
@@ -164,14 +159,18 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
               Text(
                 'Aggiungi spazio al foglio per continuare a scrivere senza cambiare pagina, '
                 'oppure imposta dimensioni personalizzate.',
-                style: theme.textTheme.bodyMedium?.copyWith(color: Colors.grey[400]),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 16),
 
               // --- AZIONI RAPIDE ---
               Text(
                 'Espansione Rapida',
-                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               const SizedBox(height: 8),
               Wrap(
@@ -191,7 +190,8 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
                   ElevatedButton.icon(
                     icon: const Icon(Icons.open_in_full, size: 18),
                     label: const Text('Entrambi (+300 pt)'),
-                    onPressed: () => _applyQuickExpand(deltaWidth: 300, deltaHeight: 300),
+                    onPressed: () =>
+                        _applyQuickExpand(deltaWidth: 300, deltaHeight: 300),
                   ),
                 ],
               ),
@@ -202,17 +202,20 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
                   ActionChip(
                     avatar: const Icon(Icons.add, size: 16),
                     label: const Text('+25% Altezza'),
-                    onPressed: () => _applyQuickExpand(deltaHeight: _currentHeight * 0.25),
+                    onPressed: () =>
+                        _applyQuickExpand(deltaHeight: _currentHeight * 0.25),
                   ),
                   ActionChip(
                     avatar: const Icon(Icons.add, size: 16),
                     label: const Text('+50% Altezza'),
-                    onPressed: () => _applyQuickExpand(deltaHeight: _currentHeight * 0.50),
+                    onPressed: () =>
+                        _applyQuickExpand(deltaHeight: _currentHeight * 0.50),
                   ),
                   ActionChip(
                     avatar: const Icon(Icons.add, size: 16),
                     label: const Text('+25% Larghezza'),
-                    onPressed: () => _applyQuickExpand(deltaWidth: _currentWidth * 0.25),
+                    onPressed: () =>
+                        _applyQuickExpand(deltaWidth: _currentWidth * 0.25),
                   ),
                 ],
               ),
@@ -228,12 +231,21 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
                 children: [
                   Text(
                     'Dimensioni Personalizzate',
-                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('pt', style: TextStyle(fontWeight: !_useMm ? FontWeight.bold : FontWeight.normal)),
+                      Text(
+                        'pt',
+                        style: TextStyle(
+                          fontWeight: !_useMm
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                        ),
+                      ),
                       Switch(
                         value: _useMm,
                         onChanged: (val) {
@@ -243,7 +255,14 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
                           });
                         },
                       ),
-                      Text('mm', style: TextStyle(fontWeight: _useMm ? FontWeight.bold : FontWeight.normal)),
+                      Text(
+                        'mm',
+                        style: TextStyle(
+                          fontWeight: _useMm
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -255,7 +274,9 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
                   Expanded(
                     child: TextField(
                       controller: _widthController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       decoration: InputDecoration(
                         labelText: 'Larghezza (${_useMm ? "mm" : "pt"})',
                         border: const OutlineInputBorder(),
@@ -267,7 +288,9 @@ class _ExpandPageDialogState extends State<_ExpandPageDialog> {
                   Expanded(
                     child: TextField(
                       controller: _heightController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       decoration: InputDecoration(
                         labelText: 'Altezza (${_useMm ? "mm" : "pt"})',
                         border: const OutlineInputBorder(),

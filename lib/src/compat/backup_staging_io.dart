@@ -11,7 +11,9 @@ import '../document_limits.dart';
 import 'internal_storage_io.dart' as storage;
 
 const supportsDiskStaging = true;
-Future<String> createStaging() async {
+Future<String> createStaging() async => (await createStagingWithUsage()).path;
+
+Future<({String path, int usedBytes})> createStagingWithUsage() async {
   final base = Directory(await storage.resolve('backup-staging'));
   await base.create(recursive: true);
   var used = 0;
@@ -26,7 +28,7 @@ Future<String> createStaging() async {
     '${base.path}/${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32)}',
   );
   await root.create();
-  return root.path;
+  return (path: root.path, usedBytes: used);
 }
 
 Future<void> checkQuota(String directory, int additional) async {

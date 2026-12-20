@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:xml/xml.dart';
 import 'package:xournalpp/src/HexColor.dart';
 import 'package:xournalpp/src/XppLayer.dart';
+import 'package:xournalpp/src/document_limits.dart';
 import 'package:xournalpp/src/editing_tool.dart';
 import 'package:xournalpp/src/ink_geometry.dart';
 
@@ -744,12 +745,92 @@ class StrokeErasure {
     radius * factor.abs(),
   );
   String encode() => '${start.dx} ${start.dy} ${end.dx} ${end.dy} $radius';
+  static final _whitespacePattern = RegExp(r'\s+');
+
   static List<StrokeErasure> decode(String? value) {
-    if (value == null || value.trim().isEmpty) return [];
+    if (value == null || value.isEmpty) return [];
+    final len = value.length;
+    var first = 0;
+    while (first < len && isAsciiWhitespace(value.codeUnitAt(first))) {
+      first++;
+    }
+    if (first == len) return [];
+    final result = <StrokeErasure>[];
+    var pos = 0;
+    while (true) {
+      final semi = value.indexOf(';', pos);
+      final segEnd = semi < 0 ? len : semi;
+      var i = pos;
+      var count = 0;
+      double n0 = 0, n1 = 0, n2 = 0, n3 = 0, n4 = 0;
+      var fallback = false;
+      while (i < segEnd) {
+        var c = value.codeUnitAt(i);
+        if (c > 0x7f) {
+          fallback = true;
+          break;
+        }
+        if (isAsciiWhitespace(c)) {
+          i++;
+          continue;
+        }
+        final tokStart = i;
+        i++;
+        while (i < segEnd) {
+          c = value.codeUnitAt(i);
+          if (c > 0x7f) {
+            fallback = true;
+            break;
+          }
+          if (isAsciiWhitespace(c)) break;
+          i++;
+        }
+        if (fallback) break;
+        final parsed = parseAsciiDouble(value, tokStart, i);
+        if (parsed == null || !parsed.isFinite) {
+          throw const FormatException('Invalid stroke erasure');
+        }
+        switch (count) {
+          case 0:
+            n0 = parsed;
+            break;
+          case 1:
+            n1 = parsed;
+            break;
+          case 2:
+            n2 = parsed;
+            break;
+          case 3:
+            n3 = parsed;
+            break;
+          case 4:
+            n4 = parsed;
+            break;
+          default:
+            throw const FormatException('Invalid stroke erasure');
+        }
+        count++;
+      }
+      if (fallback) {
+        return _decodeFallback(value);
+      }
+      if (count != 5 || n4 <= 0) {
+        throw const FormatException('Invalid stroke erasure');
+      }
+      result.add(StrokeErasure(Offset(n0, n1), Offset(n2, n3), n4));
+      if (semi < 0) break;
+      pos = semi + 1;
+    }
+    return result;
+  }
+
+  static List<StrokeErasure> _decodeFallback(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return [];
     return value.split(';').map((part) {
       final numbers = part
           .trim()
-          .split(RegExp(r'\s+'))
+          .split(_whitespacePattern)
           .map(double.parse)
           .toList();
       if (numbers.length != 5 ||

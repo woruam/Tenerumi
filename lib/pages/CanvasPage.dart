@@ -1,3 +1,4 @@
+import 'package:xournalpp/widgets/app_snack_bar.dart';
 import 'package:xournalpp/widgets/ink_options_panel.dart';
 
 import 'dart:typed_data';
@@ -12,7 +13,7 @@ import '../widgets/audio_timeline_overlay.dart';
 import 'package:xournalpp/widgets/pdf_zoom_detail.dart';
 import 'package:xournalpp/src/XppBackground.dart';
 
-import 'package:xournalpp/src/app_appearance.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 import 'dart:math';
 
@@ -87,6 +88,11 @@ class CanvasPage extends StatefulWidget {
   final bool showInternalToolbar;
   // Notifica al genitore che questo pannello ha ricevuto il focus (tocco/stilo).
   final VoidCallback? onFocus;
+  // Quando true, monta inizialmente solo la pagina corrente (primo frame più leggero sotto velo).
+  final bool deferSecondaryPages;
+  final ValueListenable<bool>? deferSecondaryPagesListenable;
+  final ValueListenable<bool>? deferPdfDetailListenable;
+  final ValueListenable<bool>? deferVectorPaintWhileCaching;
   const CanvasPage({
     Key? key,
     this.file,
@@ -98,6 +104,10 @@ class CanvasPage extends StatefulWidget {
     this.zoomController,
     this.showInternalToolbar = true,
     this.onFocus,
+    this.deferSecondaryPages = false,
+    this.deferSecondaryPagesListenable,
+    this.deferPdfDetailListenable,
+    this.deferVectorPaintWhileCaching,
   }) : super(key: key);
   @override
   CanvasPageState createState() => CanvasPageState();
@@ -161,11 +171,21 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
       _eraserBtn = GlobalKey();
   bool _showPomodoro = false;
   final _pomodoroProgress = ValueNotifier<double>(0);
+  final ValueNotifier<bool> _bypassInkRasterCache = ValueNotifier<bool>(false);
+
+  void _syncInkRasterCacheBypass() {
+    final bool bypass = _zoomController.value.getMaxScaleOnAxis() > 1.15;
+    if (_bypassInkRasterCache.value != bypass) {
+      _bypassInkRasterCache.value = bypass;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _zoomController = widget.zoomController ?? TransformationController();
+    _zoomController.addListener(_syncInkRasterCacheBypass);
+    _syncInkRasterCacheBypass();
     // Torna ad essere così! Niente widget.filePath
     // Usa il controller esterno se fornito (split: lo possiede il WorkspaceController),
     // altrimenti la pagina ne crea uno proprio (uso a tab singola).
@@ -213,6 +233,8 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pomodoroProgress.dispose();
+    _zoomController.removeListener(_syncInkRasterCacheBypass);
+    _bypassInkRasterCache.dispose();
     _releaseInputs();
     _controller.pageNavigation.removeListener(_navigateToPage);
     if (widget.zoomController == null) _zoomController.dispose();
@@ -241,10 +263,16 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
       value: _controller,
       child: Consumer<CanvasController>(
         builder: (context, ctrl, child) {
+          final palette = BotanicalPalette.of(context);
+          final bool pureBlack =
+              palette.isDark && (appearance?.pureBlack ?? false);
+          final Color deskColor = pureBlack
+              ? Colors.black
+              : palette.isDark
+              ? palette.background
+              : palette.surface;
           return Scaffold(
-            backgroundColor: Theme.of(
-              context,
-            ).scaffoldBackgroundColor, // segue il tema (nero puro se attivato)
+            backgroundColor: deskColor,
 
             appBar: widget.showInternalToolbar
                 ? CanvasToolbar(
@@ -430,6 +458,10 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
                                 currentPageBorderColor:
                                     appearance?.currentPageBorderColor ??
                                     ThemeController.kDefaultAccent,
+                                initialCurrentPageOnly:
+                                    widget.deferSecondaryPages,
+                                currentPageOnlyListenable:
+                                    widget.deferSecondaryPagesListenable,
                                 pageBuilder: (pageIndex) {
                                   ctrl.pageStackKeys.putIfAbsent(
                                     pageIndex,
@@ -443,8 +475,13 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
                                     decoration: BoxDecoration(
                                       boxShadow: [
                                         BoxShadow(
-                                          color: Colors.black.withOpacity(0.2),
-                                          blurRadius: 10,
+                                          color: palette.isDark
+                                              ? Colors.black.withValues(
+                                                  alpha: 0.42,
+                                                )
+                                              : const Color(0xFF18281B)
+                                                    .withValues(alpha: 0.11),
+                                          blurRadius: palette.isDark ? 12 : 14,
                                           offset: const Offset(0, 4),
                                         ),
                                       ],
@@ -633,11 +670,19 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
                                                             _zoomController,
                                                         viewportKey:
                                                             _pdfViewportKey,
+                                                        deferListenable: widget
+                                                            .deferPdfDetailListenable,
                                                       ),
                                                     // 2. LA TELA REALE PER L'INCHIOSTRO (Sopra)
                                                     XppPageStack(
                                                       renderPdfBackground:
                                                           false,
+                                                      displayWidth: dispW,
+                                                      bypassRasterCache:
+                                                          _bypassInkRasterCache,
+                                                      deferVectorPaintWhileCaching:
+                                                          widget
+                                                              .deferVectorPaintWhileCaching,
                                                       key: ctrl
                                                           .pageStackKeys[pageIndex],
                                                       page: ctrl
@@ -733,13 +778,12 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
                           progress: _pomodoroProgress,
                           onClose: () => setState(() => _showPomodoro = false),
                           onPhaseComplete: (finished, next) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  finished == PomodoroPhase.work
-                                      ? "Sessione finita! Tempo di pausa."
-                                      : "Pausa finita! Si torna a lavorare.",
-                                ),
+                            showAppSnackBar(
+                              context,
+                              content: Text(
+                                finished == PomodoroPhase.work
+                                    ? "Sessione finita! Tempo di pausa."
+                                    : "Pausa finita! Si torna a lavorare.",
                               ),
                             );
                           },
@@ -773,6 +817,11 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
       ),
     );
 
+    final palette = BotanicalPalette.of(context);
+    final panelShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(20),
+      side: BorderSide(color: palette.border),
+    );
     showDialog(
       context: context,
       barrierColor: Colors.transparent,
@@ -784,66 +833,87 @@ class CanvasPageState extends State<CanvasPage> with WidgetsBindingObserver {
                 renderBox.size.height +
                 8,
             left: leftPosition,
-            child: ClipPath(
-              clipper: const ShapeBorderClipper(
-                shape: AppAppearance.panelShape,
-              ),
-              child: Material(
-                color: AppAppearance.panel,
-                shape: AppAppearance.panelShape,
-                elevation: 0,
-                child: Container(
-                  width: 320,
-                  padding: const EdgeInsets.all(16),
-                  child: StatefulBuilder(
-                    builder: (context, setDialogState) => Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Modalità Gomma:',
-                          style: TextStyle(fontWeight: FontWeight.bold),
+            child: Theme(
+              data: palette.toThemeData(),
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: palette.isDark
+                          ? const Color(0x66000000)
+                          : const Color(0x1818281B),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: ClipPath(
+                  clipper: ShapeBorderClipper(shape: panelShape),
+                  child: Material(
+                    color: palette.surfaceRaised,
+                    shape: panelShape,
+                    elevation: 0,
+                    child: Container(
+                      width: 320,
+                      padding: const EdgeInsets.all(16),
+                      child: StatefulBuilder(
+                        builder: (context, setDialogState) => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Modalità Gomma:',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: palette.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            RadioListTile<EraserMode>(
+                              title: const Text('Pixel per Pixel'),
+                              value: EraserMode.pixel,
+                              groupValue: ctrl.eraserMode,
+                              contentPadding: EdgeInsets.zero,
+                              onChanged: (val) {
+                                if (val != null) {
+                                  ctrl.setEraserProps(val, null);
+                                  setDialogState(() {});
+                                }
+                              },
+                            ),
+                            RadioListTile<EraserMode>(
+                              title: const Text('Intero Tratto'),
+                              value: EraserMode.stroke,
+                              groupValue: ctrl.eraserMode,
+                              contentPadding: EdgeInsets.zero,
+                              onChanged: (val) {
+                                if (val != null) {
+                                  ctrl.setEraserProps(val, null);
+                                  setDialogState(() {});
+                                }
+                              },
+                            ),
+                            const Divider(),
+                            Text(
+                              'Grandezza Gomma: ${(ctrl.eraserWidth * 0.3528).toStringAsFixed(2)} mm',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: palette.ink,
+                              ),
+                            ),
+                            Slider(
+                              value: ctrl.eraserWidth,
+                              min: 2.0,
+                              max: 40.0,
+                              onChanged: (val) {
+                                ctrl.setEraserProps(null, val);
+                                setDialogState(() {});
+                              },
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 8),
-                        RadioListTile<EraserMode>(
-                          title: const Text('Pixel per Pixel'),
-                          value: EraserMode.pixel,
-                          groupValue: ctrl.eraserMode,
-                          contentPadding: EdgeInsets.zero,
-                          onChanged: (val) {
-                            if (val != null) {
-                              ctrl.setEraserProps(val, null);
-                              setDialogState(() {});
-                            }
-                          },
-                        ),
-                        RadioListTile<EraserMode>(
-                          title: const Text('Intero Tratto'),
-                          value: EraserMode.stroke,
-                          groupValue: ctrl.eraserMode,
-                          contentPadding: EdgeInsets.zero,
-                          onChanged: (val) {
-                            if (val != null) {
-                              ctrl.setEraserProps(val, null);
-                              setDialogState(() {});
-                            }
-                          },
-                        ),
-                        const Divider(),
-                        Text(
-                          'Grandezza Gomma: ${(ctrl.eraserWidth * 0.3528).toStringAsFixed(2)} mm',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        Slider(
-                          value: ctrl.eraserWidth,
-                          min: 2.0,
-                          max: 40.0,
-                          onChanged: (val) {
-                            ctrl.setEraserProps(null, val);
-                            setDialogState(() {});
-                          },
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),

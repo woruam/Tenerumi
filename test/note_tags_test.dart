@@ -102,7 +102,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Tenerumi'), findsOneWidget);
-    await tester.tap(find.text('Nuovo Appunto'));
+    await tester.tap(find.byType(FloatingActionButton));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Crea tag'));
     await tester.pumpAndSettle();

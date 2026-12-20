@@ -11,6 +11,7 @@ class _Entry {
   final WeakReference<Uint8List> source;
   ui.Image? image;
   bool failed = false;
+  bool budgetBlocked = false;
   bool pending = true;
   _Entry(Uint8List bytes) : source = WeakReference(bytes);
   int get bytes => image == null ? 0 : image!.width * image!.height * 4;
@@ -34,6 +35,37 @@ class DecodedImageCache extends ChangeNotifier {
   bool _needsRetainMaintenance = false;
   int get byteCount => _entries.fold(0, (sum, e) => sum + e.bytes);
   int get entryCount => _entries.length;
+  bool _downgradeScheduled = false;
+
+  /// Max-min fair share (water-filling) across active sources so small library
+  /// thumbnails never artificially evict or shrink full-size note images when
+  /// plenty of the process budget remains unused.
+  int _effectiveFairShare() {
+    final totalSources = math.max(1, _activeSourceCount);
+    final decodedSizes = <int>[];
+    for (final e in _entries) {
+      if (e.image != null) decodedSizes.add(e.bytes);
+    }
+    decodedSizes.sort();
+    var remainingBudget = maxBytes;
+    var remainingSources = totalSources;
+    for (final size in decodedSizes) {
+      if (remainingSources <= 0) break;
+      final share = remainingBudget ~/ remainingSources;
+      if (size <= share) {
+        remainingBudget -= size;
+        remainingSources--;
+      } else {
+        break;
+      }
+    }
+    return math.max(0, remainingBudget ~/ math.max(1, remainingSources));
+  }
+
+  bool get _hasBudgetPressure =>
+      byteCount > maxBytes ||
+      _entries.any((e) => e.budgetBlocked && _pinned(e));
+
   void retain(Object owner, Iterable<Uint8List> sources) {
     final next = sources is List<Uint8List>
         ? sources
@@ -54,19 +86,28 @@ class DecodedImageCache extends ChangeNotifier {
     }
     _needsRetainMaintenance = false;
     _trim();
-    final fairShare = maxBytes ~/ math.max(1, _activeSourceCount);
-    if (_entries.any((e) => e.bytes > fairShare)) {
-      // Downgrade on the next frame, after current painters released their use.
-      SchedulerBinding.instance.addPostFrameCallback((_) {
-        for (final e in _entries) {
-          if (e.bytes > fairShare) {
-            e.image?.dispose();
-            e.image = null;
-            e.failed = false;
+    if (_hasBudgetPressure && !_downgradeScheduled) {
+      final fairShare = _effectiveFairShare();
+      if (_entries.any((e) => e.bytes > fairShare)) {
+        _downgradeScheduled = true;
+        // Downgrade on the next frame, after current painters released their use.
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          _downgradeScheduled = false;
+          if (_owners.isEmpty || !_hasBudgetPressure) return;
+          final liveShare = _effectiveFairShare();
+          var changed = false;
+          for (final e in _entries) {
+            if (e.bytes > liveShare) {
+              e.image?.dispose();
+              e.image = null;
+              e.failed = false;
+              e.budgetBlocked = false;
+              changed = true;
+            }
           }
-        }
-        if (_owners.isNotEmpty) notifyListeners();
-      });
+          if (changed) notifyListeners();
+        });
+      }
     }
   }
 
@@ -148,9 +189,12 @@ class DecodedImageCache extends ChangeNotifier {
           final bound = maxDimension ?? 2048;
           final allocation = math.min(
             maxBytes - byteCount,
-            maxBytes ~/ math.max(1, _activeSourceCount),
+            _effectiveFairShare(),
           );
-          if (allocation < 4) throw StateError('Budget immagini esaurito');
+          if (allocation < 4) {
+            entry.budgetBlocked = true;
+            throw StateError('Budget immagini esaurito');
+          }
           final scale = math.min(
             1.0,
             math.min(
@@ -185,9 +229,12 @@ class DecodedImageCache extends ChangeNotifier {
           result.dispose();
           return;
         }
-        if (result.width * result.height * 4 + byteCount > maxBytes)
+        if (result.width * result.height * 4 + byteCount > maxBytes) {
+          entry.budgetBlocked = true;
           throw StateError('Decoder oltre il budget');
+        }
         entry.image = result;
+        entry.budgetBlocked = false;
         // A decode can finish after the visible sources changed its budget.
         // The next retain must check it even if that owner's sources match.
         _needsRetainMaintenance = true;

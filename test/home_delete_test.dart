@@ -162,6 +162,8 @@ void main() {
         RepaintBoundary(key: key, child: const XournalppMobile()),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home-all-notes')));
+      await tester.pumpAndSettle();
       await tester.longPress(find.text('Nota da eliminare'));
       await tester.pumpAndSettle();
       expect(find.text('Cambia tag'), findsOneWidget);

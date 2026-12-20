@@ -107,4 +107,58 @@ void main() {
     cache.release(owner);
     expect(image.debugDisposed, isTrue);
   });
+
+  testWidgets(
+    'many small thumbnails do not evict or flicker a larger image within budget',
+    (tester) async {
+      // Encode a real 10x10 PNG (400 B decoded RGBA) and pair it with 12 x 1x1
+      // thumbnails (48 B). With maxBytes = 600, naive 600 / 13 = 46 B would
+      // evict the 400 B image, while water-filling leaves 552 B available.
+      late Uint8List largeBytes;
+      await tester.runAsync(() async {
+        final rec = ui.PictureRecorder();
+        final c = ui.Canvas(rec);
+        c.drawRect(
+          const ui.Rect.fromLTWH(0, 0, 10, 10),
+          ui.Paint()..color = const ui.Color(0xFF21583B),
+        );
+        final pic = rec.endRecording();
+        final img = await pic.toImage(10, 10);
+        final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+        largeBytes = bd!.buffer.asUint8List();
+        img.dispose();
+        pic.dispose();
+      });
+
+      final cache = DecodedImageCache(maxBytes: 600, maxEntries: 32);
+      addTearDown(cache.dispose);
+      final largeOwner = Object();
+      cache.retain(largeOwner, [largeBytes]);
+      final largeImage = await decoded(tester, cache, largeBytes);
+      expect(largeImage.width * largeImage.height * 4, 400);
+
+      final thumbs = List.generate(
+        12,
+        (_) => Uint8List.fromList(kTransparentImage),
+      );
+      final thumbOwner = Object();
+      cache.retain(thumbOwner, thumbs);
+      for (final t in thumbs) {
+        await decoded(tester, cache, t);
+      }
+      // Re-retaining with many small sources must not dispose the large entry
+      // or notify listeners to flicker back to a placeholder.
+      var notifications = 0;
+      cache.addListener(() => notifications++);
+      cache.retain(largeOwner, [largeBytes]);
+      await tester.pump();
+      expect(largeImage.debugDisposed, isFalse);
+      expect(cache.lookup(largeBytes), same(largeImage));
+      expect(notifications, 0);
+
+      cache.release(thumbOwner);
+      cache.release(largeOwner);
+      await tester.pump();
+    },
+  );
 }

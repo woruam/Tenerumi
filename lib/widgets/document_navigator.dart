@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:xournalpp/controllers/canvas_controller.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 import 'layers_panel.dart';
 import 'add_page_button.dart';
@@ -17,53 +18,81 @@ class DocumentNavigator extends StatelessWidget {
     required this.onClose,
   });
   @override
-  Widget build(BuildContext context) => DefaultTabController(
-    length: 2,
-    child: Material(
-      color: Theme.of(context).colorScheme.surface,
-      elevation: 4,
-      child: Column(
-        children: [
-          Row(
+  Widget build(BuildContext context) {
+    final palette = BotanicalPalette.of(context);
+    return DefaultTabController(
+      length: 2,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: palette.border)),
+          boxShadow: [
+            BoxShadow(
+              color: palette.isDark
+                  ? const Color(0x44000000)
+                  : const Color(0x1418281B),
+              blurRadius: 12,
+              offset: const Offset(-2, 0),
+            ),
+          ],
+        ),
+        child: Material(
+          color: palette.surface,
+          elevation: 0,
+          child: Column(
             children: [
-              const Expanded(
-                child: TabBar(
-                  tabs: [
-                    Tab(text: 'Livelli'),
-                    Tab(text: 'Pagine'),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: palette.background,
+                  border: Border(bottom: BorderSide(color: palette.divider)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TabBar(
+                        labelColor: palette.accent,
+                        unselectedLabelColor: palette.inkMuted,
+                        indicatorColor: palette.accent,
+                        dividerColor: Colors.transparent,
+                        tabs: const [
+                          Tab(text: 'Livelli'),
+                          Tab(text: 'Pagine'),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Chiudi pannello',
+                      onPressed: onClose,
+                      icon: Icon(Icons.close, color: palette.inkMuted),
+                    ),
+                    AddPageButton(controller: controller),
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: 'Chiudi pannello',
-                onPressed: onClose,
-                icon: const Icon(Icons.close),
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    LayersPanel(controller: controller),
+                    AnimatedBuilder(
+                      animation: controller,
+                      builder: (context, _) => ListView.builder(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        itemCount: controller.file?.pages?.length ?? 0,
+                        itemBuilder: (context, index) => PageThumbnail(
+                          key: ObjectKey(controller.file!.pages![index]),
+                          controller: controller,
+                          index: index,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              AddPageButton(controller: controller),
             ],
           ),
-          Expanded(
-            child: TabBarView(
-              children: [
-                LayersPanel(controller: controller),
-                AnimatedBuilder(
-                  animation: controller,
-                  builder: (context, _) => ListView.builder(
-                    itemCount: controller.file?.pages?.length ?? 0,
-                    itemBuilder: (context, index) => PageThumbnail(
-                      key: ObjectKey(controller.file!.pages![index]),
-                      controller: controller,
-                      index: index,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Only mounted rows render; debounce edits and release each thumbnail with its row.
@@ -157,53 +186,86 @@ class _PageThumbnailState extends State<PageThumbnail> {
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(8),
-    child: InkWell(
-      onTap: () => widget.controller.goToPage(widget.index),
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: widget.controller.activePageIndex == widget.index
-                ? Theme.of(context).colorScheme.primary
-                : Colors.white24,
-            width: 2,
-          ),
-        ),
-        child: Column(
-          children: [
-            SizedBox(
-              height: 165,
-              child: _bytes == null
-                  ? const Center(child: Icon(Icons.description_outlined))
-                  : Image.memory(
-                      _bytes!,
-                      cacheWidth: 180,
-                      gaplessPlayback: true,
-                    ),
+  Widget build(BuildContext context) {
+    final palette = BotanicalPalette.of(context);
+    final bool selected = widget.controller.activePageIndex == widget.index;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Material(
+        color: selected ? palette.chipSelectedBg : palette.surfaceRaised,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => widget.controller.goToPage(widget.index),
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected ? palette.accent : palette.border,
+                width: selected ? 2 : 1,
+              ),
             ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Column(
               children: [
-                Text('Pagina ${widget.index + 1}'),
-                const SizedBox(width: 6),
-                IconButton(
-                  icon: const Icon(Icons.aspect_ratio_outlined, size: 16),
-                  tooltip: 'Espandi pagina ${widget.index + 1}',
-                  padding: const EdgeInsets.all(4),
-                  constraints: const BoxConstraints(),
-                  onPressed: () => showExpandPageDialog(
-                    context,
-                    widget.controller,
-                    widget.index,
-                  ),
+                SizedBox(
+                  height: 165,
+                  child: _bytes == null
+                      ? Center(
+                          child: Icon(
+                            Icons.description_outlined,
+                            color: palette.inkMuted,
+                          ),
+                        )
+                      : DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            border: Border.all(color: palette.thumbnailBorder),
+                          ),
+                          child: Image.memory(
+                            _bytes!,
+                            cacheWidth: 180,
+                            gaplessPlayback: true,
+                          ),
+                        ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      'Pagina ${widget.index + 1}',
+                      style: TextStyle(
+                        color: selected ? palette.ink : palette.inkMuted,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      icon: Icon(
+                        Icons.aspect_ratio_outlined,
+                        size: 16,
+                        color: selected ? palette.accent : palette.inkMuted,
+                      ),
+                      tooltip: 'Espandi pagina ${widget.index + 1}',
+                      padding: const EdgeInsets.all(4),
+                      constraints: const BoxConstraints(),
+                      onPressed: () => showExpandPageDialog(
+                        context,
+                        widget.controller,
+                        widget.index,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }

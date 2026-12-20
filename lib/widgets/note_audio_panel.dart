@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:xournalpp/controllers/note_audio_controller.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 String audioTime(int ms) {
   final seconds = ms ~/ 1000;
@@ -20,12 +21,19 @@ class NoteAudioButton extends StatelessWidget {
         audio.recording ? Icons.mic : Icons.mic_none,
         color: audio.recording ? Colors.redAccent : null,
       ),
-      onPressed: () => showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        builder: (_) => NoteAudioPanel(audio: audio),
-      ),
+      onPressed: () {
+        final palette = BotanicalPalette.of(context);
+        showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          backgroundColor: palette.surface,
+          builder: (_) => Theme(
+            data: palette.toThemeData(),
+            child: NoteAudioPanel(audio: audio),
+          ),
+        );
+      },
     ),
   );
 }

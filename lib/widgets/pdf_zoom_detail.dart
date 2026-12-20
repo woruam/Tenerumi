@@ -47,12 +47,14 @@ class PdfZoomDetail extends StatefulWidget {
   final int pageIndex;
   final TransformationController transform;
   final GlobalKey viewportKey;
+  final ValueListenable<bool>? deferListenable;
   const PdfZoomDetail({
     super.key,
     required this.controller,
     required this.pageIndex,
     required this.transform,
     required this.viewportKey,
+    this.deferListenable,
   });
   @override
   State<PdfZoomDetail> createState() => _PdfZoomDetailState();
@@ -69,6 +71,7 @@ class _PdfZoomDetailState extends State<PdfZoomDetail>
   bool _paused = false;
   bool _again = false, _unsupported = false;
   int _generation = 0;
+  ValueListenable<bool>? _observedDefer;
 
   bool get _supported =>
       !kIsWeb &&
@@ -76,14 +79,34 @@ class _PdfZoomDetailState extends State<PdfZoomDetail>
           defaultTargetPlatform == TargetPlatform.iOS ||
           defaultTargetPlatform == TargetPlatform.macOS);
 
+  static const Duration _kInteractionDelay = Duration(milliseconds: 180);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.transform.addListener(_schedule);
+    _attachDefer(widget.deferListenable);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _schedule();
+      if (mounted && _observedDefer == null) _schedule();
     });
+  }
+
+  void _attachDefer(ValueListenable<bool>? listenable) {
+    _observedDefer?.removeListener(_handleDeferChanged);
+    _observedDefer = null;
+    if (listenable != null && listenable.value) {
+      _observedDefer = listenable;
+      listenable.addListener(_handleDeferChanged);
+    }
+  }
+
+  void _handleDeferChanged() {
+    final defer = _observedDefer;
+    if (defer == null || defer.value) return;
+    defer.removeListener(_handleDeferChanged);
+    _observedDefer = null;
+    if (mounted) _schedule(delay: Duration.zero);
   }
 
   @override
@@ -93,14 +116,19 @@ class _PdfZoomDetailState extends State<PdfZoomDetail>
       old.transform.removeListener(_schedule);
       widget.transform.addListener(_schedule);
     }
-    _schedule();
+    if (old.deferListenable != widget.deferListenable) {
+      _attachDefer(widget.deferListenable);
+    }
+    if (_observedDefer == null) _schedule();
   }
 
-  void _schedule() {
-    if (!_supported || _unsupported || _paused) return;
+  void _schedule({Duration delay = _kInteractionDelay}) {
+    if (!_supported || _unsupported || _paused || _observedDefer?.value == true) {
+      return;
+    }
     _generation++;
     _timer?.cancel();
-    _timer = Timer(const Duration(milliseconds: 180), _update);
+    _timer = Timer(delay, _update);
   }
 
   Future<void> _update() async {
@@ -253,6 +281,8 @@ class _PdfZoomDetailState extends State<PdfZoomDetail>
   void dispose() {
     _generation++;
     _timer?.cancel();
+    _observedDefer?.removeListener(_handleDeferChanged);
+    _observedDefer = null;
     WidgetsBinding.instance.removeObserver(this);
     widget.transform.removeListener(_schedule);
     unawaited(_release());

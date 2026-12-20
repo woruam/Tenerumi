@@ -72,6 +72,8 @@ void main() {
         RepaintBoundary(key: key, child: const XournalppMobile()),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home-all-notes')));
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       final theme = Theme.of(tester.element(find.byType(OpenPage)));
       expect(theme.colorScheme.primary, AppAppearance.accent);

@@ -31,6 +31,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     CriticalData.warnings.clear();
   });
   tearDown(() async {
+    await CriticalData.pendingGarbageCollection;
     PathProviderPlatform.instance = previous;
     await root.delete(recursive: true);
   });

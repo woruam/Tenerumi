@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:xournalpp/src/decoded_image_cache.dart';
@@ -12,11 +13,15 @@ class BoundedImage extends StatefulWidget {
     this.height,
     this.width,
     this.fallback,
+    this.filterQuality = FilterQuality.medium,
+    this.imageBuilder,
   });
   final Uint8List bytes;
   final BoxFit fit;
   final double? width, height;
   final Widget? fallback;
+  final FilterQuality filterQuality;
+  final Widget Function(BuildContext context, ui.Image image)? imageBuilder;
   @override
   State<BoundedImage> createState() => _BoundedImageState();
 }
@@ -55,7 +60,13 @@ class _BoundedImageState extends State<BoundedImage> {
       height: widget.height,
       child: image == null
           ? (widget.fallback ?? const Icon(Icons.image_outlined))
-          : RawImage(image: image, fit: widget.fit),
+          : (widget.imageBuilder != null
+                ? widget.imageBuilder!(context, image)
+                : RawImage(
+                    image: image,
+                    fit: widget.fit,
+                    filterQuality: widget.filterQuality,
+                  )),
     );
   }
 }

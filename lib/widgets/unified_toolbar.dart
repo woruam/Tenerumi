@@ -2,7 +2,7 @@ import 'package:xournalpp/widgets/ink_options_panel.dart';
 
 import 'dart:typed_data';
 
-import 'package:xournalpp/src/app_appearance.dart';
+import 'package:xournalpp/widgets/botanical_palette.dart';
 
 import 'dart:math' as math;
 
@@ -46,7 +46,7 @@ class UnifiedToolbar extends StatefulWidget implements PreferredSizeWidget {
   });
 
   @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+  Size get preferredSize => const Size.fromHeight(CanvasToolbar.toolbarHeight);
 
   @override
   State<UnifiedToolbar> createState() => _UnifiedToolbarState();
@@ -126,10 +126,15 @@ class _UnifiedToolbarState extends State<UnifiedToolbar> {
     );
   }
 
-  // ----- pannello opaco Pomodoro ancorato sotto il pulsante -----
+  // ----- pannello opaco ancorato sotto il pulsante -----
   void _showPanel(BuildContext context, GlobalKey anchor, Widget child) {
     final box = anchor.currentContext?.findRenderObject() as RenderBox?;
     if (box == null) return;
+    final palette = BotanicalPalette.of(context);
+    final panelShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(20),
+      side: BorderSide(color: palette.border),
+    );
     final pos = box.localToGlobal(Offset.zero);
     final double left = math.max(
       16.0,
@@ -147,18 +152,33 @@ class _UnifiedToolbarState extends State<UnifiedToolbar> {
           Positioned(
             top: pos.dy + box.size.height + 8,
             left: left,
-            child: ClipPath(
-              clipper: const ShapeBorderClipper(
-                shape: AppAppearance.panelShape,
-              ),
-              child: Material(
-                color: AppAppearance.panel,
-                shape: AppAppearance.panelShape,
-                elevation: 0,
-                child: Container(
-                  width: 320,
-                  padding: const EdgeInsets.all(16),
-                  child: child,
+            child: Theme(
+              data: palette.toThemeData(),
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: palette.isDark
+                          ? const Color(0x66000000)
+                          : const Color(0x1818281B),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: ClipPath(
+                  clipper: ShapeBorderClipper(shape: panelShape),
+                  child: Material(
+                    color: palette.surfaceRaised,
+                    shape: panelShape,
+                    elevation: 0,
+                    child: Container(
+                      width: 320,
+                      padding: const EdgeInsets.all(16),
+                      child: child,
+                    ),
+                  ),
                 ),
               ),
             ),

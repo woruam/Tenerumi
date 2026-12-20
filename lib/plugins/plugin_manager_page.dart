@@ -11,6 +11,7 @@ import 'plugin_manifest.dart';
 import 'plugin_package.dart';
 import 'plugin_ui.dart';
 
+import 'package:xournalpp/widgets/app_snack_bar.dart';
 import 'package:xournalpp/widgets/note_flashcards_panel.dart';
 
 class PluginManagerPage extends StatefulWidget {
@@ -33,8 +34,11 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
 
   void _error(Object error) {
     if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('$error')));
+      showAppSnackBar(
+        context,
+        content: Text('$error'),
+        isError: true,
+      );
     }
   }
 
@@ -183,13 +187,12 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
         if (!mounted) return;
       }
       if (result.messages.isNotEmpty || result.exports.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              result.messages.isEmpty
-                  ? 'Comando completato'
-                  : result.messages.join('\n'),
-            ),
+        showAppSnackBar(
+          context,
+          content: Text(
+            result.messages.isEmpty
+                ? 'Comando completato'
+                : result.messages.join('\n'),
           ),
         );
       }

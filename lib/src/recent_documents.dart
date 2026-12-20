@@ -12,8 +12,13 @@ import 'autosave_store.dart';
 import 'critical_data.dart';
 import 'note_tags.dart';
 
+final String _emptyPreviewBase64 = base64Encode(kTransparentImage);
+
 bool hasDocumentPreview(Object? value) {
-  if (value is! String || value.isEmpty || value.length > 512 * 1024)
+  if (value is! String ||
+      value.isEmpty ||
+      value.length > 512 * 1024 ||
+      value == _emptyPreviewBase64)
     return false;
   try {
     final bytes = base64Decode(value);
@@ -44,9 +49,10 @@ class RecentDocuments {
   }
 
   static Future<List<Map<String, dynamic>>> list() async {
-    final missingIndex =
-        await CriticalData.read(PreferencesKeys.kRecentFiles) == null;
-    final entries = await CriticalData.records(
+    final state = await CriticalData.readSnapshot();
+    final missingIndex = state[PreferencesKeys.kRecentFiles] == null;
+    final entries = await CriticalData.recordsFromState(
+      state,
       PreferencesKeys.kRecentFiles,
       (e) =>
           e['path'] is String &&
@@ -74,7 +80,7 @@ class RecentDocuments {
       }
       await CriticalData.write(PreferencesKeys.kRecentFiles, entries);
     }
-    final pending = await CriticalData.read('restorePending');
+    final pending = state['restorePending'];
     if (!restoring && pending is List && pending.isNotEmpty) {
       for (final record in pending.whereType<Map>()) {
         final path = record['path'];
@@ -104,7 +110,11 @@ class RecentDocuments {
     return entries;
   }
 
-  static Future<void> save(XppFile snapshot, String path) => _serial(() async {
+  static Future<void> save(
+    XppFile snapshot,
+    String path, {
+    String? dismissRecoveryKey,
+  }) => _serial(() async {
     final entries = await list();
     final previous = entries.where((e) => e['path'] == path).firstOrNull;
     entries.removeWhere((e) => e['path'] == path);
@@ -124,7 +134,21 @@ class RecentDocuments {
         'modifiedAt': snapshot.modifiedAt!.toUtc().toIso8601String(),
     });
     await CriticalData.stageLibrary(entries.last);
-    await _write(entries);
+    if (dismissRecoveryKey == null) {
+      await _write(entries);
+    } else {
+      await AutosaveStore.withSerial(() async {
+        final staged = await CriticalData.stagedRecoveries();
+        await CriticalData.transaction((state) async {
+          state[PreferencesKeys.kRecentFiles] = entries;
+          await AutosaveStore.dismissInState(
+            state,
+            dismissRecoveryKey,
+            staged: staged,
+          );
+        });
+      });
+    }
   });
 
   /// Commit a restored library in one metadata write after every file exists.

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:xournalpp/src/cartesian_axes.dart';
 import 'package:xournalpp/src/stylus_shortcut.dart';
+import 'package:xournalpp/widgets/app_snack_bar.dart';
 import 'package:xournalpp/widgets/stylus_radial_menu.dart';
 
 import 'package:xournalpp/src/stylus_profile.dart';
@@ -753,11 +754,10 @@ class PointerListenerState extends State<PointerListener>
                               audio:
                                   widget.audio?.document.recordings ?? const {},
                             )) {
-                              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Selezione copiata. Tieni premuta la penna per incollare.',
-                                  ),
+                              showAppSnackBar(
+                                context,
+                                content: const Text(
+                                  'Selezione copiata. Tieni premuta la penna per incollare.',
                                 ),
                               );
                             }
@@ -1305,20 +1305,19 @@ class PointerListenerState extends State<PointerListener>
       final image = await copy(List.of(polygon));
       if (!mounted || epoch != _selectionEpoch || image == null) return;
       if (clipboard.copy([image])) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Porzione PDF copiata. Tieni premuta la penna per incollare.',
-            ),
+        showAppSnackBar(
+          context,
+          content: const Text(
+            'Porzione PDF copiata. Tieni premuta la penna per incollare.',
           ),
         );
       }
     } catch (error) {
       if (mounted && epoch == _selectionEpoch) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text('Impossibile copiare la porzione PDF: $error'),
-          ),
+        showAppSnackBar(
+          context,
+          content: Text('Impossibile copiare la porzione PDF: $error'),
+          isError: true,
         );
       }
     } finally {

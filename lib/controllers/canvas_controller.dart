@@ -30,6 +30,7 @@ import 'package:flutter/gestures.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xournalpp/src/decoded_image_cache.dart';
+import 'package:xournalpp/widgets/app_snack_bar.dart';
 import 'package:transparent_image/transparent_image.dart';
 
 import 'package:pdfx/pdfx.dart' as pdfx;
@@ -263,13 +264,16 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
   bool shapeRecognition = false;
   bool touchDrawingEnabled = false;
   bool _hasUnsavedChanges = false;
+  final ValueNotifier<bool> dirtyNotifier = ValueNotifier<bool>(false);
   int _revision = 0;
   int get pluginRevision => _revision;
   bool get acceptsPluginEdits => !_disposed;
+  bool get isDisposed => _disposed;
   int activePageIndex = 0;
   bool get hasUnsavedChanges => _hasUnsavedChanges;
   set hasUnsavedChanges(bool value) {
     _hasUnsavedChanges = value;
+    if (!_disposed) dirtyNotifier.value = value;
     if (value) {
       _revision++;
       file?.modifiedAt = DateTime.now().toUtc();
@@ -347,11 +351,30 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     _autosaveDeadline ??= Timer(const Duration(seconds: 10), _scheduledCompact);
   }
 
-  Future<bool> _originChanged(XppFile document) async {
+  Future<({bool exists, bool changed})> _inspectOrigin(XppFile document) async {
     final path = document.sourcePath;
-    if (path == null || !await FilePickerCross.exists(path)) return false;
-    if (document.originHash == null) return true;
-    return await FilePickerCross.hashAt(path) != document.originHash;
+    if (path == null) return (exists: false, changed: false);
+    if (document.originHash == null) {
+      final exists = await FilePickerCross.exists(path);
+      return (exists: exists, changed: exists);
+    }
+    if (path.startsWith('content://')) {
+      final exists = await FilePickerCross.exists(path);
+      if (!exists) return (exists: false, changed: false);
+      return (
+        exists: true,
+        changed: await FilePickerCross.hashAt(path) != document.originHash,
+      );
+    }
+    try {
+      final actualHash = await FilePickerCross.hashAt(path);
+      return (exists: true, changed: actualHash != document.originHash);
+    } catch (_) {
+      if (!await FilePickerCross.exists(path)) {
+        return (exists: false, changed: false);
+      }
+      rethrow;
+    }
   }
 
   Future<void> flushAutosave({bool compact = true}) =>
@@ -427,7 +450,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
             !document.requiresSaveCopy &&
             !savingFile &&
             !_discardRecovery) {
-          if (await _originChanged(document)) {
+          if ((await _inspectOrigin(document)).changed) {
             document.importWarnings.add(
               'L’originale è cambiato: recupero conservato, salvare una copia',
             );
@@ -446,6 +469,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
           await RecentDocuments.save(snapshot, document.sourcePath!);
           if (identical(file, document) && _revision == revision) {
             _hasUnsavedChanges = false;
+            if (!_disposed) dirtyNotifier.value = false;
             document.previewImage = snapshot.previewImage;
           }
         }
@@ -654,7 +678,10 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     if (file != null && audio.supported) unawaited(audio.recoverStaged());
     WidgetsBinding.instance.addObserver(this);
     // A restored checkpoint does not authorize overwriting its origin.
-    if (initialFile?.recovered == true) _hasUnsavedChanges = true;
+    if (initialFile?.recovered == true) {
+      _hasUnsavedChanges = true;
+      dirtyNotifier.value = true;
+    }
     toolData[PointerDeviceKind.stylus] = EditingTool.STYLUS;
     toolData[PointerDeviceKind.touch] = EditingTool.MOVE;
     // Coda-gomma delle penne per tavoletta grafica (Wacom & co.): sempre gomma.
@@ -663,37 +690,65 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     SharedPreferences.getInstance()
         .then((prefs) {
           if (_disposed) return;
-          penPressureEnabled = prefs.getBool(penPressurePreference) ?? true;
+          bool changed = false;
+          final nextPressure = prefs.getBool(penPressurePreference) ?? true;
+          if (nextPressure != penPressureEnabled) {
+            penPressureEnabled = nextPressure;
+            changed = true;
+          }
           try {
             final stored = prefs.getString(StylusShortcut.preferenceKey);
             if (stored != null) {
               final values = (jsonDecode(stored) as List)
                   .map(StylusShortcut.fromJson)
                   .toList();
-              if (values.length == 5)
+              if (values.length == 5 && !listEquals(values, stylusShortcuts)) {
                 stylusShortcuts = List.unmodifiable(values);
+                changed = true;
+              }
             }
           } catch (_) {
             /* Keep usable defaults for obsolete preferences. */
           }
           final enabled = prefs.getBool(PreferencesKeys.kShapeRecognition);
-          if (enabled != null) shapeRecognition = enabled;
-          touchDrawingEnabled =
+          if (enabled != null && enabled != shapeRecognition) {
+            shapeRecognition = enabled;
+            changed = true;
+          }
+          final nextTouchDrawing =
               prefs.getBool(PreferencesKeys.kTouchDrawing) ?? false;
-          toolData[PointerDeviceKind.touch] = touchDrawingEnabled
+          if (nextTouchDrawing != touchDrawingEnabled) {
+            touchDrawingEnabled = nextTouchDrawing;
+            changed = true;
+          }
+          final nextTouchTool = touchDrawingEnabled
               ? toolData[PointerDeviceKind.stylus] ?? EditingTool.STYLUS
               : EditingTool.MOVE;
+          if (toolData[PointerDeviceKind.touch] != nextTouchTool) {
+            toolData[PointerDeviceKind.touch] = nextTouchTool;
+            changed = true;
+          }
           final bDown =
               prefs.getString('buttonDownAction') ??
               prefs.getString('stylusButtonAction');
           final bUp = prefs.getString('buttonUpAction');
-          stylusProfile = StylusProfile.fromPreference(
+          final nextProfile = StylusProfile.fromPreference(
             prefs.getString(StylusProfile.preferenceKey),
           );
-          if (bDown != null) buttonDownAction = bDown;
-          if (bUp != null) buttonUpAction = bUp;
+          if (nextProfile != stylusProfile) {
+            stylusProfile = nextProfile;
+            changed = true;
+          }
+          if (bDown != null && bDown != buttonDownAction) {
+            buttonDownAction = bDown;
+            changed = true;
+          }
+          if (bUp != null && bUp != buttonUpAction) {
+            buttonUpAction = bUp;
+            changed = true;
+          }
 
-          notifyListeners();
+          if (changed) notifyListeners();
         })
         .catchError((e) {});
   }
@@ -728,6 +783,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _disposed = true;
     _releaseViewPdf();
+    dirtyNotifier.dispose();
     pageNavigation.dispose();
     _pdfEpoch++;
     _visiblePdfPages.clear();
@@ -895,8 +951,10 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     } catch (error) {
       if (context.mounted && error != 'No file selected.') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Impossibile associare lo sfondo: $error')),
+        showAppSnackBar(
+          context,
+          content: Text('Impossibile associare lo sfondo: $error'),
+          isError: true,
         );
       }
     }
@@ -1067,11 +1125,10 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
       final int existingPages = file?.pages?.length ?? 0;
       if (file?.pages?.firstOrNull?.infinite == true &&
           onOpenInNewTab == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Apri il PDF in un documento separato dal canvas infinito.',
-            ),
+        showAppSnackBar(
+          context,
+          content: const Text(
+            'Apri il PDF in un documento separato dal canvas infinito.',
           ),
         );
         return;
@@ -1110,8 +1167,10 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
       );
     } catch (e) {
       if (e != 'No file selected.' && context.mounted && !_disposed) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Impossibile importare il PDF: $e')),
+        showAppSnackBar(
+          context,
+          content: Text('Impossibile importare il PDF: $e'),
+          isError: true,
         );
       }
     } finally {
@@ -1330,25 +1389,44 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
       if (audio.recording || audio.busy || audio.cleaning) await audio.stop();
       if (!context.mounted || _disposed) return false;
       if (_autosaveQueue != null) await _autosaveQueue;
-      final savedRevision = _revision;
+      var savedRevision = _revision;
       final document = file!;
       final oldRecoveryKey = document.recoveryKey;
-      final snapshot = document.snapshot();
-      if (!saveAs && !kIsWeb && await _originChanged(document))
-        document.importWarnings.add(
-          'L’originale è cambiato: salvare una copia',
-        );
-      saveAs |= document.requiresSaveCopy;
-      if (!saveAs &&
+      final canTryCleanFastPath =
+          !saveAs &&
           !kIsWeb &&
+          !document.requiresSaveCopy &&
           document.sourcePath != null &&
           document.originHash != null &&
-          await FilePickerCross.exists(document.sourcePath!) &&
-          _revision == savedRevision &&
-          !hasUnsavedChanges) {
-        // The origin was verified above. A repeated save needs no new preview,
-        // XML/base64 encoding, compression, checkpoint or provider overwrite.
-        return true;
+          !hasUnsavedChanges;
+      // On dirty/save-as paths snapshot synchronously BEFORE any await so
+      // edits made while saving remain dirty and never leak into the output.
+      XppFile? snapshot = canTryCleanFastPath ? null : document.snapshot();
+      if (!saveAs && !kIsWeb && document.sourcePath != null) {
+        final origin = await _inspectOrigin(document);
+        if (origin.changed) {
+          document.importWarnings.add(
+            'L’originale è cambiato: salvare una copia',
+          );
+        }
+        saveAs |= document.requiresSaveCopy;
+        if (canTryCleanFastPath &&
+            origin.exists &&
+            !origin.changed &&
+            !saveAs &&
+            !document.requiresSaveCopy &&
+            identical(file, document) &&
+            _revision == savedRevision &&
+            !hasUnsavedChanges) {
+          // The origin was verified above. A repeated save needs no snapshot,
+          // preview, XML/base64 encoding, compression, checkpoint or overwrite.
+          return true;
+        }
+      }
+      saveAs |= document.requiresSaveCopy;
+      if (snapshot == null) {
+        savedRevision = _revision;
+        snapshot = document.snapshot();
       }
       bool addedAttachment = false;
       // Make existing native PDF references portable on the next save.
@@ -1366,13 +1444,17 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
       }
       snapshot.modifiedAt ??= DateTime.now().toUtc();
       Uint8List? prepared;
+      String? preparedHash;
       if (_checkpointRevision == savedRevision && !addedAttachment) {
-        prepared = await AutosaveStore.checkpointBytes(
+        final checkpoint = await AutosaveStore.checkpointBytesWithHash(
           document.recoveryKey,
           snapshot.modifiedAt,
         );
-        if (prepared != null)
+        if (checkpoint != null) {
+          prepared = checkpoint.bytes;
+          preparedHash = checkpoint.hash;
           snapshot.previewImage = _checkpointPreview ?? snapshot.previewImage;
+        }
       }
       final securedCheckpoint = prepared != null;
       if (prepared == null) {
@@ -1380,9 +1462,15 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
         prepared = await snapshot.serializeSnapshotAsync();
       }
       // Manual saves have the same crash protection even when autosave is off.
+      // For direct local saves the durable blob + recovery sidecar protect
+      // against crashes until RecentDocuments.save commits the final index.
       final checkpointHash = securedCheckpoint
-          ? null
-          : await AutosaveStore.saveWithHash(snapshot, prepared);
+          ? preparedHash
+          : await AutosaveStore.saveWithHash(
+              snapshot,
+              prepared,
+              commitIndex: saveAs || kIsWeb,
+            );
       await audio.acknowledge(snapshot.recordings.keys);
       final data = FilePickerCross(
         prepared,
@@ -1412,12 +1500,19 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
           !kIsWeb &&
           data.reopenableGrant &&
           await data.verifyAt(absolutePath, expectedHash: hash);
+      var recoveryDismissed = false;
       if (verified) {
         document.sourcePath = absolutePath;
         document.originHash = hash;
         document.importWarnings.clear();
         snapshot.sourcePath = absolutePath;
-        await RecentDocuments.save(snapshot, absolutePath);
+        final dismissNow = _revision == savedRevision && _autosaveQueue == null;
+        await RecentDocuments.save(
+          snapshot,
+          absolutePath,
+          dismissRecoveryKey: dismissNow ? oldRecoveryKey : null,
+        );
+        recoveryDismissed = dismissNow;
       } else {
         document.importWarnings.add(
           'Copia esportata senza verifica o accesso persistente: il recupero locale è conservato, salvare una nuova copia',
@@ -1428,13 +1523,12 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
         document.modifiedAt = snapshot.modifiedAt;
       }
       if (context.mounted)
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              verified
-                  ? 'Documento salvato e verificato'
-                  : 'Copia esportata; recupero locale conservato',
-            ),
+        showAppSnackBar(
+          context,
+          content: Text(
+            verified
+                ? 'Documento salvato e verificato'
+                : 'Copia esportata; recupero locale conservato',
           ),
         );
       if (_revision == savedRevision) {
@@ -1445,18 +1539,23 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
         if (_autosaveQueue != null) await _autosaveQueue;
         if (_revision == savedRevision && verified) {
           autosaveError = null;
-          try {
-            await AutosaveStore.remove(oldRecoveryKey);
-          } catch (error) {
-            autosaveError = error.toString();
+          if (!recoveryDismissed) {
+            try {
+              await AutosaveStore.remove(oldRecoveryKey);
+            } catch (error) {
+              autosaveError = error.toString();
+            }
           }
         }
       }
       return true;
     } catch (e) {
       if (context.mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text("Errore: $e")));
+        showAppSnackBar(
+          context,
+          content: Text("Errore: $e"),
+          isError: true,
+        );
       return false;
     } finally {
       savingFile = false;
@@ -1778,8 +1877,7 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
           fileName,
         );
         if (destination != null && context.mounted)
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('PDF esportato')));
+          showAppSnackBar(context, content: const Text('PDF esportato'));
         return;
       }
       final bytes = await buildPdfBytes();
@@ -1791,14 +1889,15 @@ class CanvasController extends ChangeNotifier with WidgetsBindingObserver {
       );
       final destination = await _exportDocument(data);
       if (destination != null && context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('PDF esportato')));
+        showAppSnackBar(context, content: const Text('PDF esportato'));
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
+        showAppSnackBar(
           context,
-        ).showSnackBar(SnackBar(content: Text('Errore esportazione PDF: $e')));
+          content: Text('Errore esportazione PDF: $e'),
+          isError: true,
+        );
       }
     } finally {
       await prepared?.dispose();

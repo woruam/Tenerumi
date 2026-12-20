@@ -56,6 +56,10 @@ abstract final class CriticalData {
     _queue = null;
     _blobsQueue = null;
     _lastCollection = null;
+    _collecting = false;
+    _pendingGc = null;
+    _queueGeneration++;
+    backend.clearCaches();
   }
 
   /// Keep a complete graph leased from first fragment through metadata commit.
@@ -90,19 +94,75 @@ abstract final class CriticalData {
   }
 
   static DateTime? _lastCollection;
+  static bool _collecting = false;
+  static int _queueGeneration = 0;
+  static Future<void>? _pendingGc;
   static final _references = <String, List<String>>{};
-  static Future<void> collectGarbage({bool force = false}) =>
-      blobTransaction(() async {
-        final now = DateTime.now();
-        if (!force &&
-            _lastCollection != null &&
-            now.difference(_lastCollection!) < const Duration(seconds: 30))
+
+  @visibleForTesting
+  static bool get debugIsCollecting => _collecting;
+
+  @visibleForTesting
+  static Future<void>? get pendingGarbageCollection => _pendingGc;
+
+  /// Schedules background garbage collection without blocking saves or autosaves.
+  /// Persists the last GC timestamp in the backend so repeated short sessions
+  /// still collect eligible orphans once the interval has elapsed.
+  static void scheduleGarbageCollection() {
+    if (inMemoryForTests || _collecting || _pendingGc != null) return;
+    final now = DateTime.now();
+    if (_lastCollection != null &&
+        now.difference(_lastCollection!) < const Duration(seconds: 30)) {
+      return;
+    }
+    final generation = _queueGeneration;
+    late final Future<void> job;
+    job = () async {
+      try {
+        if (generation != _queueGeneration || inMemoryForTests || _collecting) {
           return;
-        _lastCollection = now;
+        }
+        if (_lastCollection == null) {
+          final persisted = await backend.readGcTimestamp();
+          if (generation != _queueGeneration ||
+              inMemoryForTests ||
+              _collecting) {
+            return;
+          }
+          _lastCollection = persisted;
+        }
+        final currentNow = DateTime.now();
+        if (_lastCollection != null &&
+            currentNow.difference(_lastCollection!) <
+                const Duration(seconds: 30)) {
+          return;
+        }
+        await collectGarbage();
+      } finally {
+        if (generation == _queueGeneration && identical(_pendingGc, job)) {
+          _pendingGc = null;
+        }
+      }
+    }();
+    _pendingGc = job;
+    unawaited(job);
+  }
+
+  static Future<void> collectGarbage({bool force = false}) {
+    final generation = _queueGeneration;
+    return blobTransaction(() async {
+      if (generation != _queueGeneration || inMemoryForTests) return;
+      final now = DateTime.now();
+      if (!force &&
+          _lastCollection != null &&
+          now.difference(_lastCollection!) < const Duration(seconds: 30)) {
+        return;
+      }
+      _collecting = true;
+      try {
         await _queue;
-        if (inMemoryForTests) return;
-        try {
-          final roots = await backend.retainedStates();
+        if (generation != _queueGeneration || inMemoryForTests) return;
+        final roots = await backend.retainedStates();
           final sidecars = await backend.stagedRecoveries();
           final current = await _readState();
           final dismissed = current['dismissedRecoveries'] is List
@@ -178,18 +238,34 @@ abstract final class CriticalData {
             final bytes = await getBlob(
               hash,
             ); // A corrupt graph aborts collection.
-            if (bytes.isEmpty || bytes.length > 32 * 1024 * 1024) continue;
-            if (bytes.first == 123) {
-              hashes(jsonDecode(utf8.decode(bytes)));
-            }
-            if (bytes.first == 60) {
-              final text = utf8.decode(bytes);
-              for (final m in RegExp(
-                r'osipp-blob="([a-f0-9]{64})"',
-              ).allMatches(text)) {
-                pending.add(m[1]!);
+            final discovered = <String>[];
+            if (bytes.isNotEmpty && bytes.length <= 32 * 1024 * 1024) {
+              if (bytes.first == 123) {
+                void collectJsonRefs(Object? v) {
+                  if (v is String) {
+                    final h = v.startsWith('blob:') ? v.substring(5) : v;
+                    if (hashPattern.hasMatch(h)) discovered.add(h);
+                  } else if (v is Map) {
+                    for (final value in v.values) {
+                      collectJsonRefs(value);
+                    }
+                  } else if (v is List) {
+                    for (final value in v) {
+                      collectJsonRefs(value);
+                    }
+                  }
+                }
+
+                collectJsonRefs(jsonDecode(utf8.decode(bytes)));
+              } else if (bytes.first == 60) {
+                final text = utf8.decode(bytes);
+                for (final m in _xmlBlobRefPattern.allMatches(text)) {
+                  discovered.add(m[1]!);
+                }
               }
             }
+            _references[hash] = discovered;
+            pending.addAll(discovered);
           }
           _references.removeWhere((key, _) => !live.contains(key));
           await backend.compact(live, retained);
@@ -205,11 +281,21 @@ abstract final class CriticalData {
                       .toList();
             });
           }
+          if (generation == _queueGeneration) {
+            _lastCollection = now;
+            await backend.writeGcTimestamp(now);
+          }
         } catch (error) {
-          final warning = 'Pulizia recuperi rinviata: $error';
-          if (!warnings.contains(warning)) warnings.add(warning);
+          if (generation == _queueGeneration) {
+            _lastCollection = now;
+            final warning = 'Pulizia recuperi rinviata: $error';
+            if (!warnings.contains(warning)) warnings.add(warning);
+          }
+        } finally {
+          if (generation == _queueGeneration) _collecting = false;
         }
       });
+  }
   static final List<String> warnings = [];
   static Future<T> transaction<T>(Future<T> Function(Map<String, dynamic>) fn) {
     final result = (_queue ?? Future.value()).then((_) async {
@@ -231,6 +317,11 @@ abstract final class CriticalData {
     return result;
   }
 
+  static Future<Map<String, dynamic>> readSnapshot() async {
+    await _queue;
+    return _readState();
+  }
+
   static Future<Object?> read(String key) async {
     await _queue;
     return (await _readState())[key];
@@ -241,24 +332,40 @@ abstract final class CriticalData {
         state[key] = value;
       });
 
-  static Future<List<String>> stringList(String key) async {
-    final value = await read(key);
+  static Future<List<String>> stringListFromState(
+    Map<String, dynamic> state,
+    String key, {
+    bool persistRepair = true,
+  }) async {
+    final value = state[key];
     if (value == null) return [];
-    if (value is List && value.every((e) => e is String))
+    if (value is List && value.every((e) => e is String)) {
       return value.cast<String>();
+    }
     await quarantine(key, jsonEncode(value));
     final valid = value is List
         ? value.whereType<String>().toList()
         : <String>[];
-    await write(key, valid);
+    if (persistRepair) {
+      await write(key, valid);
+    } else {
+      state[key] = valid;
+    }
     return valid;
   }
 
-  static Future<List<Map<String, dynamic>>> records(
+  static Future<List<String>> stringList(String key) async {
+    return stringListFromState(await readSnapshot(), key);
+  }
+
+  static Future<List<Map<String, dynamic>>> recordsFromState(
+    Map<String, dynamic> state,
     String key,
-    bool Function(Map<String, dynamic>) valid,
-  ) async {
-    var value = await read(key);
+    bool Function(Map<String, dynamic>) valid, {
+    bool persistRepair = true,
+  }) async {
+    final initial = state[key];
+    var value = initial;
 
     if (value == null) {
       final raw = (await SharedPreferences.getInstance()).get(key);
@@ -296,8 +403,21 @@ abstract final class CriticalData {
       await quarantine(key, jsonEncode(value));
     }
     // Migration is a durable commit. The legacy original remains untouched.
-    if (await read(key) == null || altered) await write(key, result);
+    if (initial == null || altered) {
+      if (persistRepair) {
+        await write(key, result);
+      } else {
+        state[key] = result;
+      }
+    }
     return result;
+  }
+
+  static Future<List<Map<String, dynamic>>> records(
+    String key,
+    bool Function(Map<String, dynamic>) valid,
+  ) async {
+    return recordsFromState(await readSnapshot(), key, valid);
   }
 
   static Future<void> quarantine(String key, String raw) async {

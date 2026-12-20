@@ -3,6 +3,8 @@ import 'dart:typed_data';
 const supportsDiskStaging = false;
 Future<String> createStaging() =>
     throw UnsupportedError('Staging non disponibile');
+Future<({String path, int usedBytes})> createStagingWithUsage() =>
+    throw UnsupportedError('Staging non disponibile');
 
 class StagedZipWriter {
   StagedZipWriter(String root);

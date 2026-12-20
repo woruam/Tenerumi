@@ -90,6 +90,18 @@ Future<void> _write(String key, JSAny value, {bool state = false}) async {
   }
 }
 
+DateTime? _lastGcTimestamp;
+
+void clearCaches() {
+  _lastGcTimestamp = null;
+}
+
+Future<DateTime?> readGcTimestamp() async => _lastGcTimestamp;
+
+Future<void> writeGcTimestamp(DateTime timestamp) async {
+  _lastGcTimestamp = timestamp;
+}
+
 Future<Map<String, dynamic>> readState() async {
   final value = await _read('state');
   if (value == null) return {};

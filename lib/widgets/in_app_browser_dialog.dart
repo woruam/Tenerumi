@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:xournalpp/src/app_appearance.dart';
+import 'package:xournalpp/widgets/app_snack_bar.dart';
 
 /// Apre direttamente un URL o termine di ricerca all'interno del browser in-app (Custom Tabs/InAppWebView).
 Future<bool> launchInAppWeb(String input) async {
@@ -73,10 +74,12 @@ class _InAppBrowserDialogState extends State<_InAppBrowserDialog> {
 
     final success = await launchInAppWeb(query);
     if (!success && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Impossibile aprire il browser per la ricerca selezionata.'),
+      showAppSnackBar(
+        context,
+        content: const Text(
+          'Impossibile aprire il browser per la ricerca selezionata.',
         ),
+        isError: true,
       );
     }
   }

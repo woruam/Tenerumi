@@ -91,6 +91,8 @@ void main() {
       }
       await tester.tap(find.text('Chiudi'));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('vine-leaf-Appunti')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Nota profilo'));
       await tester.pumpAndSettle();
       final pomodoro = find.byTooltip('Pomodoro');

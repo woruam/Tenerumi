@@ -3,7 +3,7 @@ description: Tenerumi - Appunti, disegno e annotazioni PDF compatibili con Xourn
 
 publish_to: none
 
-version: 0.5.0+31
+version: 0.9.0+32
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

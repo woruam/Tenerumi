@@ -6,7 +6,8 @@ import 'package:xml/xml.dart';
 const maxAudioBytes = 128 * 1024 * 1024;
 const maxRecordingBytes = 48 * 1024 * 1024;
 const maxRecordingMs = 120 * 60 * 1000;
-bool validAudioId(String id) => RegExp(r'^[a-zA-Z0-9_-]{1,100}$').hasMatch(id);
+final _audioIdPattern = RegExp(r'^[a-zA-Z0-9_-]{1,100}$');
+bool validAudioId(String id) => _audioIdPattern.hasMatch(id);
 
 /// Immutable metadata; snapshots share compressed bytes, never decoded samples.
 class NoteRecording {
@@ -30,26 +31,39 @@ class NoteRecording {
       final id = e.getAttribute('id') ?? '';
       final duration = int.tryParse(e.getAttribute('duration-ms') ?? '') ?? 0;
       final encoded = e.innerText.trim();
-      if (!validAudioId(id) ||
-          duration <= 0 ||
-          duration > maxRecordingMs + 5000 ||
-          encoded.length > (maxAudioBytes - total) * 4 ~/ 3 + 4 ||
-          encoded.length > maxRecordingBytes * 4 ~/ 3 + 4)
-        continue;
-      try {
-        final data = base64Decode(encoded);
-        if (data.isEmpty ||
-            data.length > maxRecordingBytes ||
-            total + data.length > maxAudioBytes ||
-            result.containsKey(id))
-          continue;
-        total += data.length;
-        result[id] = NoteRecording(id, duration, data);
-      } on FormatException {
-        /* Invalid optional audio must not lose the note. */
-      }
+      final decoded = decodeEntry(id, duration, encoded, total);
+      if (decoded == null || result.containsKey(id)) continue;
+      total += decoded.bytes.length;
+      result[id] = decoded;
     }
     return result;
+  }
+
+  static NoteRecording? decodeEntry(
+    String id,
+    int duration,
+    String encoded,
+    int usedBytes,
+  ) {
+    if (!validAudioId(id) ||
+        duration <= 0 ||
+        duration > maxRecordingMs + 5000 ||
+        encoded.length > (maxAudioBytes - usedBytes) * 4 ~/ 3 + 4 ||
+        encoded.length > maxRecordingBytes * 4 ~/ 3 + 4) {
+      return null;
+    }
+    try {
+      final data = base64Decode(encoded);
+      if (data.isEmpty ||
+          data.length > maxRecordingBytes ||
+          usedBytes + data.length > maxAudioBytes) {
+        return null;
+      }
+      return NoteRecording(id, duration, data);
+    } on FormatException {
+      /* Invalid optional audio must not lose the note. */
+      return null;
+    }
   }
 }
 
@@ -70,10 +84,23 @@ class StrokeAudioLink {
     if (samples.isNotEmpty)
       XmlAttribute(XmlName('osipp-audio-times'), samples.join(' ')),
   ];
-  static StrokeAudioLink? decode(XmlElement e, int pointCount) {
-    final id = e.getAttribute('osipp-audio-id') ?? '';
-    final start = int.tryParse(e.getAttribute('osipp-audio-start') ?? '');
-    final end = int.tryParse(e.getAttribute('osipp-audio-end') ?? '');
+  static StrokeAudioLink? decode(XmlElement e, int pointCount) => decodeFields(
+    id: e.getAttribute('osipp-audio-id') ?? '',
+    startAttr: e.getAttribute('osipp-audio-start') ?? '',
+    endAttr: e.getAttribute('osipp-audio-end') ?? '',
+    timesAttr: e.getAttribute('osipp-audio-times') ?? '',
+    pointCount: pointCount,
+  );
+
+  static StrokeAudioLink? decodeFields({
+    required String id,
+    required String startAttr,
+    required String endAttr,
+    required String timesAttr,
+    required int pointCount,
+  }) {
+    final start = int.tryParse(startAttr);
+    final end = int.tryParse(endAttr);
     if (!validAudioId(id) ||
         start == null ||
         end == null ||
@@ -82,9 +109,8 @@ class StrokeAudioLink {
         end > maxRecordingMs + 5000)
       return null;
     final times = <int>[];
-    final raw = e.getAttribute('osipp-audio-times') ?? '';
-    if (raw.length <= pointCount * 9 + 1 && raw.isNotEmpty) {
-      for (final value in raw.split(' ')) {
+    if (timesAttr.length <= pointCount * 9 + 1 && timesAttr.isNotEmpty) {
+      for (final value in timesAttr.split(' ')) {
         final t = int.tryParse(value);
         if (t == null || t < (times.isEmpty ? start : times.last) || t > end) {
           times.clear();

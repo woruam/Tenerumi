@@ -8,6 +8,17 @@ class StylusShortcut {
   final double width;
   const StylusShortcut(this.tool, this.color, this.width);
 
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StylusShortcut &&
+          other.tool == tool &&
+          other.color.toARGB32() == color.toARGB32() &&
+          other.width == width;
+
+  @override
+  int get hashCode => Object.hash(tool, color.toARGB32(), width);
+
   static const preferenceKey = 'stylus_radial_shortcuts';
   static const holdDelayPreference = 'stylus_radial_hold_delay_ms';
   static const defaultHoldDelayMs = 1100;
